@@ -1,10 +1,10 @@
-"""Deterministic synthetic partner payload validation and cited policy retrieval."""
+"""Deterministic synthetic partner payload validation, cited policy retrieval, and LangGraph review."""
 from __future__ import annotations
 
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 from langchain_core.callbacks.manager import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
@@ -27,6 +27,16 @@ class OnboardingState(TypedDict, total=False):
 REQUIRED = ("partner_id", "submission_id", "resource_type", "resource_id", "subject", "status", "effectiveDateTime", "code")
 SUPPORTED = {"Observation", "Condition", "Encounter"}
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]+", re.I)
+
+
+def _term_hits(counts: Counter, term: str) -> int:
+    """Exact token hits, then a conservative English plural fallback (date/dates)."""
+    hits = counts[term]
+    if hits:
+        return hits
+    if term.endswith("s") and len(term) > 3:
+        return counts[term[:-1]]
+    return counts[term + "s"]
 
 
 def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -107,7 +117,7 @@ class LocalPolicyRetriever(BaseRetriever):
         for doc in docs:
             haystack = (doc["title"] + " " + doc["section"] + " " + doc["text"]).lower()
             counts = Counter(t.lower() for t in TOKEN_RE.findall(haystack))
-            score = sum(min(qcount, counts[term]) for term, qcount in qcounts.items())
+            score = sum(min(qcount, _term_hits(counts, term)) for term, qcount in qcounts.items())
             if score:
                 scored.append((score, doc))
         scored.sort(key=lambda item: (-item[0], item[1]["source"], item[1]["section"]))
@@ -151,4 +161,88 @@ def retrieve_policies(findings: list[dict[str, str]], policy_dir: Path | None = 
         }
         for doc in retriever.invoke(query)
     ]
+
+
+def validate_submission(state: OnboardingState) -> dict[str, Any]:
+    return {"validation": validate_payload(state.get("payload") or {})}
+
+
+def retrieve_policy_matches(state: OnboardingState) -> dict[str, Any]:
+    findings = (state.get("validation") or {}).get("findings") or []
+    return {"policy_matches": retrieve_policies(findings)}
+
+
+def human_review(state: OnboardingState) -> dict[str, Any]:
+    """Pause for an explicit reviewer decision; resume payload is stored as review state."""
+    decision = interrupt({
+        "payload": state.get("payload"),
+        "validation": state.get("validation"),
+        "policy_matches": state.get("policy_matches"),
+        "instructions": (
+            'Resume with {"decision": "approve"|"reject", "reviewer": "<id>", "comment": "<text>"}.'
+        ),
+    })
+    if not isinstance(decision, dict):
+        decision = {"decision": decision}
+    return {"review": decision}
+
+
+def route_review(state: OnboardingState) -> Literal["approved", "rejected", "returned"]:
+    """Approval cannot override failed validation; rejection always records the reviewer decision."""
+    review = state.get("review") or {}
+    decision = str(review.get("decision") or "").strip().lower()
+    if decision == "reject":
+        return "rejected"
+    valid = bool((state.get("validation") or {}).get("valid"))
+    if decision == "approve" and valid:
+        return "approved"
+    return "returned"
+
+
+def _outcome(status: str, accepted: bool, state: OnboardingState) -> dict[str, Any]:
+    review = state.get("review") or {}
+    return {
+        "outcome": {
+            "status": status,
+            "accepted": accepted,
+            "reviewer": review.get("reviewer"),
+            "comment": review.get("comment") or "",
+            "decision": review.get("decision"),
+        }
+    }
+
+
+def approved(state: OnboardingState) -> dict[str, Any]:
+    return _outcome("APPROVED_FOR_DEMO_ONBOARDING", True, state)
+
+
+def rejected(state: OnboardingState) -> dict[str, Any]:
+    return _outcome("REJECTED_BY_REVIEWER", False, state)
+
+
+def returned(state: OnboardingState) -> dict[str, Any]:
+    return _outcome("RETURNED_FOR_CORRECTION", False, state)
+
+
+def build_onboarding_graph(checkpointer=None):
+    """Compile validate → retrieve → human review → approve/reject/return outcome."""
+    graph = StateGraph(OnboardingState)
+    graph.add_node("validate", validate_submission)
+    graph.add_node("retrieve", retrieve_policy_matches)
+    graph.add_node("human_review", human_review)
+    graph.add_node("approved", approved)
+    graph.add_node("rejected", rejected)
+    graph.add_node("returned", returned)
+    graph.add_edge(START, "validate")
+    graph.add_edge("validate", "retrieve")
+    graph.add_edge("retrieve", "human_review")
+    graph.add_conditional_edges(
+        "human_review",
+        route_review,
+        ["approved", "rejected", "returned"],
+    )
+    graph.add_edge("approved", END)
+    graph.add_edge("rejected", END)
+    graph.add_edge("returned", END)
+    return graph.compile(checkpointer=checkpointer)
 
