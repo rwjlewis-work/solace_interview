@@ -1,0 +1,6 @@
+{
+  "partner_id":"PARTNER-ALPHA","submission_id":"SUB-0001","resource_type":"Observation","resource_id":"OBS-1001",
+  "subject":{"reference":"Patient/SYNTH-001"},"status":"final","effectiveDateTime":"2026-12-01T09:30:00Z",
+  "code":{"coding":[{"system":"https://example.test/codes","code":"HEART-RATE","display":"Heart rate"}]},
+  "valueQuantity":{"value":72,"unit":"beats/minute"}
+}
