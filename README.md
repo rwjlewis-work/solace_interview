@@ -46,6 +46,20 @@ Default local models:
 
 The model factory accepts only ollama: specifications and rejects hosted providers.
 
+## Windows 11 live smoke
+GitHub Actions runs on Ubuntu with Python 3.11. That suite is the fast deterministic check. It does not start Ollama or Chroma, and a green CI run does not verify Windows 11 installation, live model invocation, Chroma persistence, model-generated answers and citations, or LangGraph Studio.
+
+After `setup_windows.bat` and with Ollama running, from CMD in the repository directory:
+    windows_smoke.bat
+
+The script pins local `ollama:` model specs for the process (it does not rewrite `.env` and it does not call hosted providers), runs `scripts/check_setup.py` (Python 3.11, Ollama tags, a live chat invoke, embeddings), indexes and reuses the local Chroma collection, retrieves NH-1042 passages, runs one live `rag_answer` with citations plus one `chart_qa_workflow` invoke, and compiles the four graphs in `langgraph.json`. It does not start the Studio server. LangSmith tracing stays off.
+
+To exercise LangGraph Studio on this workstation:
+    uv run langgraph dev
+Open the printed URL (typically http://127.0.0.1:2024) and select `chart_qa_workflow`.
+
+A passing smoke is evidence only for that machine, those models, and that run. It is not a substitute for the Ubuntu CI suite and is not production readiness.
+
 ## Partner onboarding demonstration
 1. Load a synthetic partner submission from a local JSON fixture.
 2. Deterministically validate required fields, selected field types, supported demo resource types, subject reference, date format, and coded values.
@@ -70,7 +84,7 @@ Expected outcomes:
 - Invalid payload + approve: RETURNED_FOR_CORRECTION
 - Valid payload + reject: REJECTED_BY_REVIEWER
 
-The tests cover deterministic partner validation, retrieved policy passages and source citations, approval/rejection, the non-bypassable validation rule, and recovery after reopening the SQLite checkpointer, plus chart-Q&A patient-context enforcement, entry masking on exposed graphs, vector-index fingerprinting after source edits, safety-event approve/reject with a stubbed workflow, and a Studio smoke that compiles all four `langgraph.json` graphs with a stub model. A live Studio test loads the real Ollama and deep-agent exports when those packages are installed and Ollama is reachable; it is skipped in CI. No test result is claimed until the suite is executed. The GitHub Actions workflow installs the slim deterministic dependencies and runs `python -m unittest discover -s tests -v`; it does not start Ollama or Chroma.
+The tests cover deterministic partner validation, retrieved policy passages and source citations, approval/rejection, the non-bypassable validation rule, and recovery after reopening the SQLite checkpointer, plus chart-Q&A patient-context enforcement, entry masking on exposed graphs, vector-index fingerprinting after source edits, safety-event approve/reject with a stubbed workflow, and a Studio smoke that compiles all four `langgraph.json` graphs with a stub model. A live Studio test loads the real Ollama and deep-agent exports when those packages are installed and Ollama is reachable; it is skipped in CI. No test result is claimed until the suite is executed. The GitHub Actions workflow installs the slim deterministic dependencies and runs `python -m unittest discover -s tests -v`; it does not start Ollama or Chroma. Windows 11 installation, live Ollama answers, Chroma persistence, and Studio UI are covered by `windows_smoke.bat` on a workstation, not by CI.
 
 ## Architecture
     Windows 11 workstation

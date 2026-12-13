@@ -4,7 +4,7 @@ import os,sys
 from pathlib import Path
 from dotenv import load_dotenv
 ROOT=Path(__file__).resolve().parents[1]
-SHELL_OVERRIDABLE=("LABS_MODEL","LABS_EMBEDDINGS","LABS_JUDGE_MODEL","LABS_VECTORSTORE","OLLAMA_BASE_URL")
+SHELL_OVERRIDABLE=("LABS_MODEL","LABS_EMBEDDINGS","LABS_JUDGE_MODEL","LABS_VECTORSTORE","OLLAMA_BASE_URL","LANGSMITH_TRACING")
 def load_env():
     exported={k:os.environ[k] for k in SHELL_OVERRIDABLE if os.environ.get(k)}
     load_dotenv(ROOT/".env",override=True)

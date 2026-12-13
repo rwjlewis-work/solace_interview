@@ -20,6 +20,19 @@ The test suite is deterministic and assertion-based; it does not use an LLM judg
 Run locally:
     .venv\Scripts\python.exe -m unittest discover -s tests -v
 
+The GitHub Actions workflow runs that suite on Ubuntu with Python 3.11. It does not start Ollama or Chroma.
+
+## Windows 11 live smoke (not GitHub Actions)
+Ubuntu CI does not verify Windows 11 installation, Ollama model availability or invocation, Chroma persistence and retrieval, model-generated answers and citations, or LangGraph Studio.
+
+On a Windows 11 workstation after `setup_windows.bat`, with Ollama running:
+    windows_smoke.bat
+
+That procedure pins local `ollama:` specs for the process (it does not rewrite `.env`), checks Python 3.11 and the configured Ollama chat/embedding models, builds or reuses `.chroma/`, retrieves NH-1042 passages, runs one live `rag_answer` with citations plus one `chart_qa_workflow` invoke, and compiles the four Studio graphs. It does not start `langgraph dev`. Studio UI remains a manual step:
+    uv run langgraph dev
+
+Do not treat a CI green check as substitute evidence for this procedure. Do not claim a passing smoke until the script has been run on the target machine. A passing smoke is evidence only for that machine, those models, and that run.
+
 ## Durable pause / restart / resume demonstration
 Use two separate CMD windows or terminate the first process after it pauses.
 
@@ -39,3 +52,4 @@ The default database is .local\partner_onboarding_checkpoints.sqlite3. It is loc
 - Safety-event filing writes to an in-memory collection. It does not demonstrate durable incident history, reporting-system integration, or an enterprise audit trail. Production requires an authenticated incident-management or clinical safety-reporting system with audit history and access controls.
 - The checkpoint test proves recovery across two checkpointer/graph instances in one test process; the CLI procedure demonstrates the corresponding separate-process use. Do not claim multi-user concurrency, distributed persistence, high availability, or production database characteristics.
 - The comparison in docs/INTEGRATION_SEAM_COMPARISON.md is a qualitative architecture comparison, not a benchmark or measured LOC study.
+- Ubuntu CI does not start Ollama or Chroma and does not verify Windows 11 install, live model answers, Chroma persistence, or LangGraph Studio. `windows_smoke.bat` is a separate workstation procedure; it is not claimed until executed.

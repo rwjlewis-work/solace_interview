@@ -42,7 +42,7 @@ Start a workflow:
 Resume after the first process exits:
     .venv\Scripts\python.exe scripts\run_partner_onboarding.py --mode resume --thread-id <THREAD_ID> --decision approve
 
-See docs/DEMO_EVIDENCE.md for the test inventory and two-process demonstration, and docs/INTEGRATION_SEAM_COMPARISON.md for the architecture comparison.
+See docs/DEMO_EVIDENCE.md for the test inventory, two-process demonstration, and the Windows 11 live smoke (`windows_smoke.bat`), and docs/INTEGRATION_SEAM_COMPARISON.md for the architecture comparison. GitHub Actions does not start Ollama or Chroma.
 
 ## Boundaries and dependencies
 - All partner and patient identifiers and payloads are synthetic.
