@@ -15,6 +15,19 @@ This is a qualitative comparison for the repository's small synthetic partner-on
 | Final disposition and audit fields | Application-owned Python node records reviewer, decision, findings count, and policy citation IDs | Application-owned workflow/service logic records the same business outcome |
 | Runtime and model access | Local Python process; Ollama for model-enabled parts of the broader demo; no model call in this validator/review path | Depends on selected platform; potentially separate model, retrieval, workflow, and approval services |
 
+## Concrete interfaces in this repository
+
+| Boundary | Interface used | Ownership |
+|---|---|---|
+| Policy retrieval → workflow | `LocalPolicyRetriever.invoke(query) -> list[Document]`; metadata carries `citation`, `source`, `title`, `section`, and lexical `score` | LangChain supplies the retriever and document contracts; this application supplies corpus loading and ranking. |
+| Workflow construction → persistence | `build_onboarding_graph(checkpointer=SqliteSaver)` | LangGraph supplies graph compilation and checkpointer protocol; the application chooses SQLite and the database path. |
+| Pause → reviewer | `interrupt(review_packet)` | LangGraph supplies the interrupt mechanism; the application defines the review packet and reviewer fields. |
+| Reviewer → workflow resume | `graph.invoke(Command(resume={decision, reviewer, comment}), config)` with the original `thread_id` | LangGraph supplies resume semantics; the CLI gathers and validates the decision. |
+| Submission → validation | `validate_payload(payload) -> {valid, findings, validator}` | Entirely application-specific deterministic Python. |
+| Review → disposition | `finalize_node(state)` | Entirely application-specific business rules; an approval cannot override failed validation. |
+
+There is no HTTP service-to-service interface, message broker, external approval callback, or hosted state service in this local demonstration. The primary integration boundaries are Python calls and the LangGraph state/checkpointer contract.
+
 ## Where LangChain and LangGraph reduce seams
 
 - **Shared Python application model:** the policy search implements LangChain's retriever/document contract, and the retrieved documents flow directly into LangGraph state rather than through a separate retrieval service API.
