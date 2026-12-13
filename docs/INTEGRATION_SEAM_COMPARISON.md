@@ -7,7 +7,7 @@ This is a qualitative comparison for the repository's small synthetic partner-on
 
 | Concern | LangChain + LangGraph implementation in this demo | Conventional separately integrated implementation |
 |---|---|---|
-| Policy corpus and retrieval | Local Markdown corpus plus a small application-owned lexical retriever; LangChain's retriever/document abstractions are available elsewhere in the repository but are not used by this onboarding path | Select a search/vector service, define its ingestion format and metadata schema, write query client and result adapter |
+| Policy corpus and retrieval | Local Markdown corpus plus an application-owned lexical ranker exposed through LangChain's `BaseRetriever` and `Document` interfaces | Select a search/vector service, define its ingestion format and metadata schema, write query client and result adapter |
 | Workflow orchestration | LangGraph StateGraph nodes, edges, state, and interrupt/resume | Select workflow engine or implement a state machine; write adapters between workflow state and retrieval/validation services |
 | Human approval | LangGraph interrupt pauses the graph; Command resumes the same thread | Select approval UI/task queue, create request/response API, correlate task IDs to workflow instances, and handle callbacks |
 | Durable state | LangGraph SQLite checkpointer stores pending state and resumes after process restart | Select database/state store, define persistence schema, serialize workflow context, and implement resume/recovery logic |
@@ -17,10 +17,10 @@ This is a qualitative comparison for the repository's small synthetic partner-on
 
 ## Where LangChain and LangGraph reduce seams
 
-- **Shared Python application model:** retrieval/document interfaces and graph nodes can be composed in one Python codebase rather than bridged through separately hosted products.
+- **Shared Python application model:** the policy search implements LangChain's retriever/document contract, and the retrieved documents flow directly into LangGraph state rather than through a separate retrieval service API.
 - **Workflow-native human pause:** the graph interrupt and resume mechanism avoids building a separate callback protocol for this demo.
 - **Checkpoint integration:** a LangGraph checkpointer persists graph state without application code designing a bespoke workflow-state schema.
-- **One state contract:** validation results, retrieved passages, review decisions, and final outcomes travel through one typed graph state.
+- **One state contract:** validation results, retrieved LangChain `Document` passages (serialized into citation dictionaries), review decisions, and final outcomes travel through one graph state.
 
 These are real framework capabilities used by the sample. They reduce the number of separately integrated framework products in this architecture; they do not eliminate application integration.
 
@@ -29,7 +29,7 @@ These are real framework capabilities used by the sample. They reduce the number
 | Code / interface | Why it remains application-owned |
 |---|---|
 | `partner_onboarding/workflow.py` validation rules | The partner contract and exception semantics are domain-specific. |
-| `policy_docs/*.md` and retrieval ranking | The policy corpus, chunk/section conventions, relevance terms, and citations must be supplied and governed by the application. The current retriever is lexical and intentionally small. |
+| `policy_docs/*.md` and retrieval ranking | The policy corpus, chunk/section conventions, relevance terms, and citations must be supplied and governed by the application. The current retriever is lexical and intentionally small; it is not vector/semantic search. |
 | Graph state and node wiring | LangGraph supplies the orchestration runtime, but the developer defines state fields, node functions, edges, and the approval payload. |
 | Reviewer identity, decision, and comment | The demo records these fields; a real system still needs enterprise identity, authorization, reviewer assignment, and audit policy. |
 | Outcome mapping | The business meaning of approve/reject/return-for-correction is application-specific. |
