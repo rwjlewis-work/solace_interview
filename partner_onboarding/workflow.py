@@ -45,7 +45,7 @@ def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     value = payload.get("effectiveDateTime")
     if value is not None:
         try:
-            if not isinstance(value, str) or not re.match(r"^\\d{4}-\\d{2}-\\d{2}(T.*)?$", value):
+            if not isinstance(value, str) or not re.match(r"^\d{4}-\d{2}-\d{2}(T.*)?$", value):
                 raise ValueError()
             from datetime import date
             date.fromisoformat(value[:10])
@@ -75,13 +75,13 @@ def _policy_sections(policy_dir: Path) -> list[dict[str, str]]:
                 title = line[2:].strip()
             elif line.startswith("## "):
                 if body:
-                    sections.append({"source": path.name, "title": title, "section": heading, "text": "\\n".join(body).strip()})
+                    sections.append({"source": path.name, "title": title, "section": heading, "text": "\n".join(body).strip()})
                 heading = line[3:].strip()
                 body = []
             elif line.strip() and not line.startswith("<!--"):
                 body.append(line.strip())
         if body:
-            sections.append({"source": path.name, "title": title, "section": heading, "text": "\\n".join(body).strip()})
+            sections.append({"source": path.name, "title": title, "section": heading, "text": "\n".join(body).strip()})
     return sections
 
 
