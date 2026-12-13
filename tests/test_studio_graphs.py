@@ -106,7 +106,8 @@ class StudioGraphSmokeTests(unittest.TestCase):
 
     def test_agent_graph_invokes_through_mask_phi(self):
         out = self.graphs["agent_graph"].invoke(
-            {"messages": [{"role": "user", "content": "Pt Walter Ingersoll: current anticoagulant?"}]}
+            {"messages": [{"role": "user", "content": "Pt Walter Ingersoll: current anticoagulant?"}]},
+            context={"patient_id": "NH-1042"},
         )
         self.assertTrue(out.get("messages"))
         first = out["messages"][0]

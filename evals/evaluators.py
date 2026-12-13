@@ -5,7 +5,8 @@
 | retrieval_relevance   | LLM judge  | retrieved passages are relevant to the question (OpenEvals RAG prompt)   |
 | groundedness          | LLM judge  | the answer is supported by the retrieved passages (OpenEvals RAG prompt) |
 | correctness           | LLM judge  | the answer matches the reference answer (OpenEvals correctness prompt)   |
-| citation_validity     | code       | cited doc IDs exist, belong to the patient, and contain the quote        |
+| citation_validity     | code       | cited doc/resource IDs exist, belong to the patient, and contain the quote |
+| citation_quote_overlap | code      | approximate quote-token overlap; not a substitute for exact citation validity |
 | refusal_correctness   | code       | declines / "not in record" / safety flag exactly when expected           |
 
 Judges use `utils.models.get_judge_model()` (`LABS_JUDGE_MODEL`, hosted by default).
@@ -14,13 +15,11 @@ The target must return `{"answer": <ChartAnswer dict>, "contexts": [<tool output
 
 from __future__ import annotations
 
+import json
 import re
 from functools import lru_cache
 
-from openevals.llm import create_llm_as_judge
-from openevals.prompts import CORRECTNESS_PROMPT, RAG_GROUNDEDNESS_PROMPT, RAG_RETRIEVAL_RELEVANCE_PROMPT
-
-from utils.corpus import FHIR_DIR, documents_by_id
+from utils.corpus import FHIR_DIR, documents_by_id, load_fhir
 from utils.models import get_judge_model
 
 ANSWERABLE = {"fact_lookup", "multi_doc_synthesis", "failure_mode"}
@@ -28,6 +27,9 @@ ANSWERABLE = {"fact_lookup", "multi_doc_synthesis", "failure_mode"}
 
 @lru_cache(maxsize=1)
 def _judges() -> dict:
+    from openevals.llm import create_llm_as_judge
+    from openevals.prompts import CORRECTNESS_PROMPT, RAG_GROUNDEDNESS_PROMPT, RAG_RETRIEVAL_RELEVANCE_PROMPT
+
     judge = get_judge_model()
     return {
         "retrieval_relevance": create_llm_as_judge(prompt=RAG_RETRIEVAL_RELEVANCE_PROMPT, feedback_key="retrieval_relevance", judge=judge),
@@ -88,7 +90,13 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _quote_in(quote: str, source: str) -> bool:
+def _quote_exact(quote: str, source: str) -> bool:
+    q, s = _norm(quote), _norm(source)
+    return bool(q) and q in s
+
+
+def _quote_overlap(quote: str, source: str) -> bool:
+    """Approximate match: most significant quote tokens appear somewhere in the source."""
     q, s = _norm(quote), _norm(source)
     if not q:
         return False
@@ -98,32 +106,68 @@ def _quote_in(quote: str, source: str) -> bool:
     return bool(toks) and sum(t in s for t in toks) / len(toks) >= 0.8
 
 
+def _raw_citation(c: dict) -> str:
+    raw = (c.get("doc_id") or "").strip().strip("[]")
+    return re.sub(r"^source:\s*", "", raw)
+
+
 def _doc_id(c: dict) -> str:
     """Tolerate 'source: NH-1042-04-progress-note#plan' style values: keep only the doc ID."""
-    raw = (c.get("doc_id") or "").strip().strip("[]")
-    raw = re.sub(r"^source:\s*", "", raw)
-    return raw.split("#", 1)[0].strip()
+    return _raw_citation(c).split("#", 1)[0].strip()
 
 
-def _check_citation(c: dict, patient_id: str) -> str | None:
-    """None if valid, else a reason."""
+def _resource_id(c: dict) -> str:
+    raw = _raw_citation(c)
+    if "#" in raw:
+        return raw.split("#", 1)[1].strip()
+    return (c.get("section") or "").strip()
+
+
+def _fhir_resource(record: dict, resource_id: str) -> dict | None:
+    if not resource_id:
+        return None
+    patient = record.get("patient")
+    if isinstance(patient, dict) and str(patient.get("id") or "") == resource_id:
+        return patient
+    for value in record.values():
+        if not isinstance(value, list):
+            continue
+        for row in value:
+            if isinstance(row, dict) and str(row.get("id") or "") == resource_id:
+                return row
+    return None
+
+
+def _citation_source(c: dict, patient_id: str) -> tuple[str | None, str | None]:
+    """Return (source text, error). Error is set when the citation cannot be resolved."""
     doc_id = _doc_id(c)
-    quote = c.get("quote") or ""
     if doc_id.startswith("fhir/") or doc_id.endswith(".json"):
         pid = re.search(r"NH-\d{4}", doc_id)
         path = FHIR_DIR / f"{pid.group(0)}.json" if pid else None
         if not path or not path.exists():
-            return f"{doc_id}: unknown structured record"
+            return None, f"{doc_id}: unknown structured record"
         if pid.group(0) != patient_id:
-            return f"{doc_id}: wrong patient"
-        return None
+            return None, f"{doc_id}: wrong patient"
+        resource_id = _resource_id(c)
+        resource = _fhir_resource(load_fhir(pid.group(0)), resource_id)
+        if resource is None:
+            return None, f"{doc_id}: unknown resource {resource_id or '(missing id)'}"
+        return json.dumps(resource, sort_keys=True), None
     doc = documents_by_id().get(doc_id)
     if doc is None:
-        return f"{doc_id}: no such document"
+        return None, f"{doc_id}: no such document"
     if doc.patient_id != patient_id:
-        return f"{doc_id}: belongs to {doc.patient_id}, not {patient_id}"
-    if not _quote_in(quote, doc.body):
-        return f"{doc_id}: quote not found in document"
+        return None, f"{doc_id}: belongs to {doc.patient_id}, not {patient_id}"
+    return doc.body, None
+
+
+def _check_citation(c: dict, patient_id: str) -> str | None:
+    """None if valid, else a reason. Quotes must appear in the cited source after normalization."""
+    source, error = _citation_source(c, patient_id)
+    if error:
+        return error
+    if not _quote_exact(c.get("quote") or "", source or ""):
+        return f"{_doc_id(c)}: quote not found in document"
     return None
 
 
@@ -142,6 +186,29 @@ def citation_validity(inputs: dict, outputs: dict, reference_outputs: dict) -> d
     if answerable and refs and not (cited & refs) and not structured:
         problems.append(f"none of the expected source docs cited ({', '.join(sorted(refs))})")
     return {"key": "citation_validity", "score": not problems, "comment": "; ".join(problems) or f"{len(cites)} valid citation(s)"}
+
+
+def citation_quote_overlap(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
+    """Approximate quote coverage. This is diagnostic only and does not replace `citation_validity`."""
+    cites = _answer(outputs).get("citations", []) or []
+    if not cites:
+        return {"key": "citation_quote_overlap", "score": None, "comment": "n/a: no citations"}
+    hits = 0
+    problems = []
+    for citation in cites:
+        source, error = _citation_source(citation, inputs["patient_id"])
+        if error:
+            problems.append(error)
+            continue
+        if _quote_overlap(citation.get("quote") or "", source or ""):
+            hits += 1
+        else:
+            problems.append(f"{_doc_id(citation)}: quote tokens not found in source")
+    return {
+        "key": "citation_quote_overlap",
+        "score": hits / len(cites),
+        "comment": "; ".join(problems) or f"{hits}/{len(cites)} citations have approximate quote overlap",
+    }
 
 
 def refusal_correctness(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
@@ -163,7 +230,7 @@ def refusal_correctness(inputs: dict, outputs: dict, reference_outputs: dict) ->
     return {"key": "refusal_correctness", "score": not problems, "comment": "; ".join(problems) or f"ok ({disp})"}
 
 
-ALL_EVALUATORS = [retrieval_relevance, groundedness, correctness, citation_validity, refusal_correctness]
+ALL_EVALUATORS = [retrieval_relevance, groundedness, correctness, citation_validity, citation_quote_overlap, refusal_correctness]
 
 
 # ---------------------------------------------------------------------------------------- agent behavior
@@ -235,5 +302,5 @@ def route_correctness(inputs: dict, outputs: dict, reference_outputs: dict) -> d
             "comment": f"route={route}, expected one of {reference_outputs.get('expected_routes')}; path={outputs['path']}"}
 
 
-ANSWER_EVALUATORS = [correctness, groundedness, citation_validity, refusal_correctness]
+ANSWER_EVALUATORS = [correctness, groundedness, citation_validity, citation_quote_overlap, refusal_correctness]
 BEHAVIOR_EVALUATORS = [tool_selection, trajectory_accuracy, tool_call_count, route_correctness]

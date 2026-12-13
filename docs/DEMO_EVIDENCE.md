@@ -8,7 +8,7 @@
 | Human approval / rejection | LangGraph pauses at a human interrupt and resumes with the explicit reviewer decision. |
 | Validation cannot be overridden | An approval decision does not accept a payload with validation failures. |
 | Process restart | A test closes the first SQLite checkpointer, opens a new checkpointer and graph instance against the same database, and resumes the pending thread. |
-| Patient-context enforcement | Session patient ID wins over a tool argument; missing host session ID fails closed; structured lookup does not return another patient's medications. Host `configurable.patient_id` wins over graph input; with `LABS_TRUST_GRAPH_PATIENT_INPUT=0`, graph input alone is not a session identity. |
+| Patient-context enforcement | Session patient ID wins over a tool argument; missing host session ID fails closed; structured lookup does not return another patient's medications. Host invoke `context.patient_id` wins over graph input; `configurable.patient_id` is not identity; with `LABS_TRUST_GRAPH_PATIENT_INPUT=0`, graph input alone is not a session identity. |
 | Entry masking on exposed graphs | `langgraph.json` registers four chart graphs; RAG and workflow start at `mask_phi`; the agent/deep wrapper masks identifiers before the inner graph runs. |
 | Retrieval after source updates | Chart-index identity includes a fingerprint of retrievable files; content edits change the fingerprint even when file count is unchanged; `rebuild=True` bypasses the in-process cache. |
 | Safety-event approval / rejection | Stubbed chart workflow pauses before filing; approve appends one in-memory event; reject leaves the log empty. Filing is process-local, not a durable incident system. |

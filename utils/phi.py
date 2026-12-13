@@ -134,6 +134,40 @@ def _with_message_content(message: Any, content: Any) -> Any:
     return message
 
 
+def mask_message_content(content: Any) -> tuple[Any, list[str]]:
+    """Mask identifiers in string or structured message content.
+
+    LangChain messages may use a string or a list of content blocks. Text blocks are
+    inspected recursively. Non-text blocks such as images are copied through unchanged.
+    """
+    if isinstance(content, str):
+        return mask_text(content)
+    if isinstance(content, list):
+        kinds: list[str] = []
+        masked_items = []
+        for item in content:
+            masked_item, item_kinds = mask_message_content(item)
+            masked_items.append(masked_item)
+            kinds.extend(item_kinds)
+        return masked_items, kinds
+    if isinstance(content, tuple):
+        masked_items, kinds = mask_message_content(list(content))
+        return tuple(masked_items), kinds
+    if isinstance(content, Mapping):
+        masked_block = dict(content)
+        kinds = []
+        text = masked_block.get("text")
+        if isinstance(text, str):
+            masked_block["text"], text_kinds = mask_text(text)
+            kinds.extend(text_kinds)
+        nested = masked_block.get("content")
+        if isinstance(nested, (str, list, tuple, Mapping)):
+            masked_block["content"], nested_kinds = mask_message_content(nested)
+            kinds.extend(nested_kinds)
+        return masked_block, kinds
+    return content, []
+
+
 def mask_entry_state(state: Mapping[str, Any]) -> dict[str, Any]:
     """Shared graph-entry mask: rewrite `question` and/or `messages` with `mask_text`.
 
@@ -152,11 +186,8 @@ def mask_entry_state(state: Mapping[str, Any]) -> dict[str, Any]:
         masked_messages = []
         for message in messages:
             content = _message_content(message)
-            if isinstance(content, str):
-                new_content, message_kinds = mask_text(content)
-                kinds.extend(message_kinds)
-            else:
-                new_content = content
+            new_content, message_kinds = mask_message_content(content)
+            kinds.extend(message_kinds)
             masked_messages.append(_with_message_content(message, new_content))
         updates["messages"] = masked_messages
     if "question" in updates:

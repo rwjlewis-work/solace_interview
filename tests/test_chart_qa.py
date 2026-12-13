@@ -123,6 +123,7 @@ class ExposedGraphContractTests(unittest.TestCase):
     def test_entry_wrapper_puts_mask_phi_in_front(self):
         class WrapState(TypedDict, total=False):
             question: str
+            patient_id: str | None
             masked: list[str]
 
         seen: dict = {}
@@ -137,7 +138,7 @@ class ExposedGraphContractTests(unittest.TestCase):
         inner.add_edge("inner", END)
         wrapped = with_entry_masking(inner.compile(), name="chart_qa_agent")
         self.assertEqual(["mask_phi"], _start_targets(wrapped))
-        out = wrapped.invoke({"question": PHI_QUESTION})
+        out = wrapped.invoke({"question": PHI_QUESTION, "patient_id": "NH-1042"})
         self.assertNotIn("Ingersoll", seen["question"])
         self.assertIn("[NAME]", seen["question"])
         self.assertIn("[DOB]", seen["question"])

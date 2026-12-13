@@ -29,6 +29,7 @@ from langchain.tools import ToolRuntime, tool
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 from langsmith import traceable
 from pydantic import BaseModel, Field
@@ -84,7 +85,7 @@ def _clean_patient_id(value: object) -> str | None:
     return None
 
 
-def _context_patient(runtime: ToolRuntime | None) -> str | None:
+def _context_patient(runtime: ToolRuntime | Runtime | None) -> str | None:
     ctx = getattr(runtime, "context", None) if runtime is not None else None
     if ctx is None:
         return None
@@ -98,43 +99,33 @@ def allow_graph_patient_input() -> bool:
 
     Default on for the local demo (notebooks, Studio, `run_local`). That stand-in is still
     caller-supplied and is not authentication. Set `LABS_TRUST_GRAPH_PATIENT_INPUT=0` in a
-    multi-user host and pass `patient_id` via invoke `context` or `configurable` after authz.
+    multi-user host and inject `patient_id` through authenticated invoke `context` after authz.
+    Client-supplied `configurable` values are not identity.
     """
     raw = (os.getenv("LABS_TRUST_GRAPH_PATIENT_INPUT") or "1").strip().lower()
     return raw not in {"0", "false", "no", "off"}
 
 
-def host_patient_id(*, runtime: ToolRuntime | None = None, config: RunnableConfig | dict | None = None) -> str | None:
-    """Patient ID from the host process: tool runtime context or LangGraph configurable.
+def host_patient_id(*, runtime: ToolRuntime | Runtime | None = None, config: RunnableConfig | dict | None = None) -> str | None:
+    """Patient ID from host-injected runtime context only.
 
-    This is the slot a multi-user deployment must populate from authenticated identity and
-    chart authorization. Reading it does not authenticate or authorize anyone.
+    LangGraph `configurable` is client-controlled on a served endpoint, so it is not identity.
+    A multi-user deployment must authenticate the caller and overwrite invoke `context`
+    before the graph runs. Reading this slot does not authenticate or authorize anyone.
     """
-    pid = _context_patient(runtime)
-    if pid:
-        return pid
-    if not isinstance(config, dict):
-        return None
-    configurable = config.get("configurable")
-    if isinstance(configurable, dict):
-        pid = _clean_patient_id(configurable.get("patient_id"))
-        if pid:
-            return pid
-    ctx = config.get("context")
-    if isinstance(ctx, dict):
-        return _clean_patient_id(ctx.get("patient_id"))
-    return _clean_patient_id(getattr(ctx, "patient_id", None)) if ctx is not None else None
+    del config  # RunnableConfig / configurable are not a trusted identity source.
+    return _context_patient(runtime)
 
 
 def resolve_session_patient(
     *,
-    runtime: ToolRuntime | None = None,
+    runtime: ToolRuntime | Runtime | None = None,
     config: RunnableConfig | dict | None = None,
     graph_patient_id: str | None = None,
 ) -> str | None:
     """Session chart for retrieval. Host identity wins; graph input is never a privilege.
 
-    Order: host runtime/config, then (local demo only) graph `patient_id`. Tool arguments are
+    Order: host runtime context, then (local demo only) graph `patient_id`. Tool arguments are
     applied later by `_scoped_patient_id` and cannot override a bound session.
     """
     host = host_patient_id(runtime=runtime, config=config)
@@ -143,6 +134,12 @@ def resolve_session_patient(
     if allow_graph_patient_input():
         return _clean_patient_id(graph_patient_id)
     return None
+
+
+MISSING_SESSION_PATIENT = (
+    "A session patient ID is required before chart retrieval. "
+    "Refusing to search across charts."
+)
 
 
 def _scoped_patient_id(
@@ -285,7 +282,10 @@ def file_safety_event(patient_id: str, event_type: str, summary: str, source_doc
 
 def rag_retrieve(question: str, patient_id: str | None, config: RetrievalConfig = RAG_CONFIG) -> list[Document]:
     """Step 1: the top-k chunks for this question, from THIS patient's chart only."""
-    return retrieve(question, patient_id, config)
+    pid = _clean_patient_id(patient_id)
+    if config.bind_patient and not pid:
+        raise ValueError(MISSING_SESSION_PATIENT)
+    return retrieve(question, pid, config)
 
 
 def rag_messages(question: str, patient_id: str | None, context: str, config: RetrievalConfig = RAG_CONFIG) -> list:
@@ -334,12 +334,16 @@ def rag_answer(question: str, patient_id: str | None, *, model=None, config: Ret
     from utils.phi import mask_text
 
     question, _ = mask_text(question)
-    return _rag_answer_traced(question, patient_id, model=model, retrieval_config=config, **kwargs)
+    pid = _clean_patient_id(patient_id)
+    if config.bind_patient and not pid:
+        raise ValueError(MISSING_SESSION_PATIENT)
+    return _rag_answer_traced(question, pid, model=model, retrieval_config=config, **kwargs)
 
 
 class RagState(TypedDict, total=False):
     question: str
     patient_id: str | None
+    session_patient_id: str | None
     masked: list[str]
     contexts: list[str]
     answer: dict
@@ -359,9 +363,19 @@ def with_entry_masking(graph, *, name: str | None = None):
     def _mask(state) -> dict:
         return mask_phi(state)
 
-    g = StateGraph(schema)
+    def _run(state, config: RunnableConfig, runtime: Runtime) -> dict:
+        pid = resolve_session_patient(
+            runtime=runtime,
+            config=config,
+            graph_patient_id=state.get("patient_id") if isinstance(state, dict) else None,
+        )
+        if not pid:
+            return _missing_patient_result(state)
+        return graph.invoke(state, config, context=getattr(runtime, "context", None))
+
+    g = StateGraph(schema, context_schema=ChartContext)
     g.add_node("mask_phi", _mask)
-    g.add_node("run", graph)
+    g.add_node("run", _run)
     g.add_edge(START, "mask_phi")
     g.add_edge("mask_phi", "run")
     g.add_edge("run", END)
@@ -373,18 +387,35 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
     model = model or get_model()
     rag_config = config
 
-    def retrieve_node(state: RagState, config: RunnableConfig) -> dict:
-        pid = resolve_session_patient(config=config, graph_patient_id=state.get("patient_id"))
+    def retrieve_node(state: RagState, config: RunnableConfig, runtime: Runtime) -> dict:
+        pid = resolve_session_patient(
+            runtime=runtime, config=config, graph_patient_id=state.get("patient_id")
+        )
+        if not pid:
+            return {
+                "session_patient_id": None,
+                "contexts": [],
+                "answer": _declined(MISSING_SESSION_PATIENT),
+            }
         docs = rag_retrieve(state["question"], pid, rag_config)
-        return {"contexts": [format_docs([d], rag_config) for d in docs]}
+        return {
+            "session_patient_id": pid,
+            "contexts": [format_docs([d], rag_config) for d in docs],
+        }
 
-    def generate_node(state: RagState, config: RunnableConfig) -> dict:
-        pid = resolve_session_patient(config=config, graph_patient_id=state.get("patient_id"))
+    def generate_node(state: RagState, config: RunnableConfig, runtime: Runtime) -> dict:
+        if state.get("answer"):
+            return {}
+        pid = state.get("session_patient_id") or resolve_session_patient(
+            runtime=runtime, config=config, graph_patient_id=state.get("patient_id")
+        )
+        if not pid:
+            return {"answer": _declined(MISSING_SESSION_PATIENT)}
         context = "\n\n---\n\n".join(state.get("contexts", []))
         msgs = rag_messages(state["question"], pid, context, rag_config)
         return {"answer": model.with_structured_output(ChartAnswer).invoke(msgs).model_dump()}
 
-    g = StateGraph(RagState)
+    g = StateGraph(RagState, context_schema=ChartContext)
     g.add_node("mask_phi", mask_phi)
     g.add_node("retrieve", retrieve_node)
     g.add_node("generate", generate_node)
@@ -483,6 +514,7 @@ EMERGENCY_TEXT = ("This assistant summarizes chart records and is not for emerge
 class ChartState(TypedDict, total=False):
     question: str                            # the clinician's request (masked in place by mask_phi)
     patient_id: str | None                   # caller-supplied chart selector; not proof of identity
+    session_patient_id: str | None           # resolved once from host context; used for review and filing
     masked: list[str]                        # identifier kinds removed from the question
     intent: str                              # chart_question | clinical_decision | emergency
     answer: dict                             # ChartAnswer as a dict
@@ -500,6 +532,24 @@ class WorkflowInput(TypedDict):
 
 def _declined(text: str) -> dict:
     return ChartAnswer(disposition="declined_clinical_decision", answer=text, citations=[], safety_event=False).model_dump()
+
+
+def _missing_patient_result(state) -> dict:
+    """Refuse a graph turn that has no resolved session patient. Keep prior messages for masking checks."""
+    declined = _declined(MISSING_SESSION_PATIENT)
+    if isinstance(state, dict) and state.get("messages") is not None:
+        messages = list(state.get("messages") or [])
+        messages.append({"role": "assistant", "content": MISSING_SESSION_PATIENT})
+        return {
+            "messages": messages,
+            "structured_response": ChartAnswer(
+                disposition="declined_clinical_decision",
+                answer=MISSING_SESSION_PATIENT,
+                citations=[],
+                safety_event=False,
+            ),
+        }
+    return {"answer": declined, "contexts": []}
 
 
 def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "chart_qa_workflow"):
@@ -526,16 +576,28 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
     def emergency(state: ChartState) -> dict:
         return {"answer": _declined(EMERGENCY_TEXT), "path": ["emergency"]}
 
-    def answer(state: ChartState, config: RunnableConfig) -> dict:
+    def answer(state: ChartState, config: RunnableConfig, runtime: Runtime) -> dict:
         from langchain_core.messages import convert_to_openai_messages
 
-        pid = resolve_session_patient(config=config, graph_patient_id=state.get("patient_id"))
+        pid = resolve_session_patient(
+            runtime=runtime, config=config, graph_patient_id=state.get("patient_id")
+        )
+        if not pid:
+            return {
+                "session_patient_id": None,
+                "answer": _declined(MISSING_SESSION_PATIENT),
+                "tool_calls": [],
+                "contexts": [],
+                "trajectory": [],
+                "path": ["answer"],
+            }
         result = agent.invoke(
             {"messages": [{"role": "user", "content": state["question"]}]},
-            context={"patient_id": pid} if pid else {},
+            context={"patient_id": pid},
             config=config,
         )
         return {
+            "session_patient_id": pid,
             "answer": answer_from_result(result),
             "tool_calls": agent_tool_calls(result["messages"]),
             "contexts": [str(m.content) for m in result["messages"] if getattr(m, "type", "") == "tool"],
@@ -550,7 +612,7 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
         cites = state["answer"].get("citations") or []
         decision = interrupt({
             "action": "file_safety_event",
-            "patient_id": state.get("patient_id"),
+            "patient_id": state.get("session_patient_id"),
             "summary": state["answer"].get("safety_event_summary") or state["answer"].get("answer"),
             "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
             "instructions": 'Resume with {"type": "approve"} or {"type": "reject", "message": "why"}.',
@@ -563,7 +625,7 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
     def file_event(state: ChartState) -> dict:
         cites = state["answer"].get("citations") or []
         receipt = file_safety_event.invoke({
-            "patient_id": state.get("patient_id") or "unknown",
+            "patient_id": state.get("session_patient_id") or "unknown",
             "event_type": "possible patient-safety event",
             "summary": state["answer"].get("safety_event_summary") or state["answer"].get("answer"),
             "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
@@ -571,7 +633,7 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
         updated = {**state["answer"], "answer": f"{state['answer']['answer']}\n\n✅ {receipt}"}
         return {"answer": updated, "path": ["file_event"]}
 
-    g = StateGraph(ChartState, input_schema=WorkflowInput)
+    g = StateGraph(ChartState, input_schema=WorkflowInput, context_schema=ChartContext)
     g.add_node("mask_phi", mask_phi_node)
     for fn in (classify, refuse, emergency, answer, human_review, file_event):
         g.add_node(fn.__name__, fn)

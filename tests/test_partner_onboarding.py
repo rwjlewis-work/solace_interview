@@ -40,7 +40,9 @@ class ValidationTests(unittest.TestCase):
         self.assertIn("RESOURCE_TYPE_UNSUPPORTED", {x["code"] for x in validate_payload(payload)["findings"]})
 
     def test_non_object_payload(self):
-        self.assertFalse(validate_payload([])["valid"])
+        result = validate_payload([])
+        self.assertFalse(result["valid"])
+        self.assertEqual("PAYLOAD_NOT_OBJECT", result["findings"][0]["code"])
 
     def test_null_required_string_is_rejected(self):
         payload = sample("partner_payload_valid.json")
@@ -142,6 +144,14 @@ class GraphTests(unittest.TestCase):
         state = self.run_review(sample("partner_payload_valid.json"), "approve")
         self.assertEqual("APPROVED_FOR_DEMO_ONBOARDING", state["outcome"]["status"])
         self.assertTrue(state["outcome"]["accepted"])
+
+    def test_empty_list_payload_is_not_normalized_to_object(self):
+        from partner_onboarding.workflow import validate_submission
+
+        result = validate_submission({"payload": []})
+        codes = {item["code"] for item in result["validation"]["findings"]}
+        self.assertFalse(result["validation"]["valid"])
+        self.assertEqual({"PAYLOAD_NOT_OBJECT"}, codes)
 
     def test_invalid_payload_approval_does_not_bypass_validation(self):
         state = self.run_review(sample("partner_payload_invalid.json"), "approve")

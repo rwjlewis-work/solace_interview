@@ -312,6 +312,8 @@ def rewrite_query(question: str) -> list[str]:
 
 def retrieve(question: str, patient_id: str | None, config: RetrievalConfig = BASELINE) -> list[Document]:
     """Top-k chunks for `question`, filtered to `patient_id` when given, with all of config's fixes."""
+    if config.bind_patient and not (isinstance(patient_id, str) and patient_id.strip()):
+        return []
     store = build_vectorstore(config, verbose=False)
     if not config.query_rewrite:
         top = [doc for doc, _ in _search(store, question, config.k, patient_id)]

@@ -339,7 +339,10 @@ def retrieve_policies(findings: list[dict[str, str]], policy_dir: Path | None = 
 
 
 def validate_submission(state: OnboardingState) -> dict[str, Any]:
-    return {"validation": validate_payload(state.get("payload") or {})}
+    payload = state.get("payload")
+    if payload is None:
+        payload = {}
+    return {"validation": validate_payload(payload)}
 
 
 def retrieve_policy_matches(state: OnboardingState) -> dict[str, Any]:

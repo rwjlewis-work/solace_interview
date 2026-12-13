@@ -25,7 +25,8 @@ jobs:
             "pydantic==2.14.1" \
             "pyyaml==6.0.3" \
             "langsmith==0.10.12" \
-            "deepagents==0.6.12"
+            "deepagents==0.6.12" \
+            "python-dotenv==1.2.2"
       - name: Run partner onboarding and chart-Q&A tests
         run: python -m unittest discover -s tests -v
         env:

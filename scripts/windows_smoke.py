@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -26,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 RESULTS: list[tuple[str, str]] = []
 QUESTION = "What dose of Thrombelix is documented for NH-1042?"
 PATIENT = "NH-1042"
+MEDICATION = "Thrombelix"
 STUDIO_URL = os.getenv("LANGGRAPH_STUDIO_URL", "http://127.0.0.1:2024")
 
 
@@ -60,6 +62,77 @@ def _answer_dict(answer) -> dict:
     if isinstance(answer, dict):
         return answer
     return {}
+
+
+def _citation_field(citation, field: str) -> str:
+    if isinstance(citation, dict):
+        return str(citation.get(field) or "")
+    return str(getattr(citation, field, "") or "")
+
+
+def _citation_source_text(citation) -> str:
+    doc_id = _citation_field(citation, "doc_id").split("#", 1)[0]
+    section = _citation_field(citation, "section")
+    if "#" in _citation_field(citation, "doc_id"):
+        section = _citation_field(citation, "doc_id").split("#", 1)[1] or section
+    if doc_id.startswith("fhir/") or doc_id.endswith(".json"):
+        from utils.corpus import load_fhir
+
+        record = load_fhir(PATIENT)
+        for value in record.values():
+            if isinstance(value, dict) and str(value.get("id") or "") == section:
+                return json.dumps(value)
+            if isinstance(value, list):
+                for row in value:
+                    if isinstance(row, dict) and str(row.get("id") or "") == section:
+                        return json.dumps(row)
+        return ""
+    from utils.corpus import documents_by_id
+
+    doc = documents_by_id().get(doc_id)
+    if doc is None or doc.patient_id != PATIENT:
+        return ""
+    return doc.body
+
+
+_INLINE_SOURCE = re.compile(r"\[source:\s*([^\]#\s]+)(?:#([^\]]+))?\]", re.IGNORECASE)
+
+
+def _citations_for_check(payload: dict) -> list:
+    citations = list(payload.get("citations") or [])
+    if citations:
+        return citations
+    parsed = []
+    for match in _INLINE_SOURCE.finditer(payload.get("answer") or ""):
+        parsed.append({
+            "doc_id": match.group(1).strip(),
+            "section": (match.group(2) or "").strip(),
+            "quote": "",
+        })
+    return parsed
+
+
+def assert_patient_medication_answer(payload: dict) -> None:
+    """Require the answer and a patient citation to refer to the requested medication."""
+    text = (payload.get("answer") or "").strip()
+    citations = _citations_for_check(payload)
+    if MEDICATION.lower() not in text.lower():
+        raise RuntimeError(f"answer did not mention {MEDICATION}: {text[:120]!r}")
+    matching = []
+    for citation in citations:
+        doc_id = _citation_field(citation, "doc_id")
+        if PATIENT not in doc_id:
+            continue
+        source = f"{_citation_field(citation, 'quote')}\n{_citation_source_text(citation)}"
+        if MEDICATION.lower() in source.lower():
+            matching.append(citation)
+    if not matching:
+        ids = [_citation_field(citation, "doc_id") for citation in citations]
+        quotes = [_citation_field(citation, "quote") for citation in citations]
+        raise RuntimeError(
+            f"expected a {PATIENT} citation whose source mentions {MEDICATION}; "
+            f"citations={ids}; quotes={quotes}"
+        )
 
 
 def main() -> int:
@@ -171,14 +244,7 @@ def main() -> int:
             raise RuntimeError(
                 f"unexpected disposition {payload.get('disposition')!r}; path={path}; {text[:120]!r}"
             )
-        ids = [c.get("doc_id") if isinstance(c, dict) else getattr(c, "doc_id", None) for c in citations]
-        cited = any(str(i).startswith(PATIENT) for i in ids)
-        grounded = "thrombelix" in text.lower()
-        if not cited and not grounded:
-            raise RuntimeError(
-                f"workflow answer was not cited to {PATIENT} and did not mention Thrombelix; "
-                f"citations={ids}; {text[:120]!r}"
-            )
+        assert_patient_medication_answer(payload)
         return f"path={' -> '.join(path)}; disposition={payload.get('disposition')}; {len(citations)} citation(s)"
 
     check("Live chart-Q&A workflow", live_chart_qa_workflow)

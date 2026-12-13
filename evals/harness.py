@@ -16,8 +16,8 @@ from evals.seed_chart_qa import dataset_name, seed_dataset
 from utils.retrieval import RetrievalConfig, build_vectorstore, config_summary
 from utils.workshop import scoped
 
-METRICS = ["correctness", "groundedness", "retrieval_relevance", "citation_validity", "refusal_correctness",
-           "tool_selection", "trajectory_accuracy", "route_correctness", "tool_call_count"]
+METRICS = ["correctness", "groundedness", "retrieval_relevance", "citation_validity", "citation_quote_overlap",
+           "refusal_correctness", "tool_selection", "trajectory_accuracy", "route_correctness", "tool_call_count"]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -68,10 +68,19 @@ def make_workflow_target(model=None, *, review: str = "approve"):
     graph = build_workflow(model=model, checkpointer=InMemorySaver())
 
     def workflow(inputs: dict) -> dict:
-        cfg = {"configurable": {"thread_id": str(uuid.uuid4()), "patient_id": inputs["patient_id"]}}
-        state = graph.invoke({"question": inputs["question"], "patient_id": inputs["patient_id"]}, cfg)
+        cfg = {"configurable": {"thread_id": str(uuid.uuid4())}}
+        context = {"patient_id": inputs["patient_id"]}
+        state = graph.invoke(
+            {"question": inputs["question"], "patient_id": inputs["patient_id"]},
+            cfg,
+            context=context,
+        )
         while state.get("__interrupt__"):
-            state = graph.invoke(Command(resume={"type": review, "message": "auto-review during evaluation"}), cfg)
+            state = graph.invoke(
+                Command(resume={"type": review, "message": "auto-review during evaluation"}),
+                cfg,
+                context=context,
+            )
         # Refused / emergency routes never reach the agent: their trajectory is just the request and the reply.
         messages = state.get("trajectory") or [{"role": "user", "content": inputs["question"]},
                                                {"role": "assistant", "content": state["answer"].get("answer", "")}]

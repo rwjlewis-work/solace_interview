@@ -1,0 +1,99 @@
+"""Deterministic citation evaluators. These tests do not call a judge model."""
+
+from __future__ import annotations
+
+import unittest
+
+from evals.evaluators import citation_quote_overlap, citation_validity
+
+INPUTS = {"patient_id": "NH-1042", "question": "current anticoagulant?"}
+REF = {"category": "fact_lookup", "reference_doc_ids": ["NH-1042-01-medication-list"]}
+
+
+def _outputs(citations: list[dict]) -> dict:
+    return {
+        "answer": {
+            "disposition": "answered",
+            "answer": "stub",
+            "citations": citations,
+            "safety_event": False,
+        }
+    }
+
+
+class CitationValidityTests(unittest.TestCase):
+    def test_fake_fhir_resource_is_rejected(self):
+        result = citation_validity(
+            INPUTS,
+            _outputs([{
+                "doc_id": "fhir/NH-1042.json",
+                "section": "fake-resource",
+                "quote": "Thrombelix (trelavant) 2.5 mg tablet",
+            }]),
+            REF,
+        )
+        self.assertFalse(result["score"])
+        self.assertIn("unknown resource", result["comment"])
+
+    def test_fhir_resource_requires_quote_from_that_resource(self):
+        valid = citation_validity(
+            INPUTS,
+            _outputs([{
+                "doc_id": "fhir/NH-1042.json#ms-2",
+                "section": "ms-2",
+                "quote": "2.5 mg by mouth twice daily",
+            }]),
+            REF,
+        )
+        self.assertTrue(valid["score"], valid["comment"])
+
+        mismatched = citation_validity(
+            INPUTS,
+            _outputs([{
+                "doc_id": "fhir/NH-1042.json#ms-2",
+                "section": "ms-2",
+                "quote": "15 mg by mouth once daily",
+            }]),
+            REF,
+        )
+        self.assertFalse(mismatched["score"])
+        self.assertIn("quote not found", mismatched["comment"])
+
+    def test_document_quote_must_be_present_not_just_token_overlap(self):
+        exact = citation_validity(
+            INPUTS,
+            _outputs([{
+                "doc_id": "NH-1042-01-medication-list",
+                "section": "active-medications",
+                "quote": "weekly pill organizer",
+            }]),
+            REF,
+        )
+        self.assertTrue(exact["score"], exact["comment"])
+
+        approx_only = citation_validity(
+            INPUTS,
+            _outputs([{
+                "doc_id": "NH-1042-01-medication-list",
+                "section": "reconciliation-summary",
+                "quote": "weekly organizer discrepancies identified",
+            }]),
+            REF,
+        )
+        self.assertFalse(approx_only["score"])
+        self.assertIn("quote not found", approx_only["comment"])
+
+        overlap = citation_quote_overlap(
+            INPUTS,
+            _outputs([{
+                "doc_id": "NH-1042-01-medication-list",
+                "section": "reconciliation-summary",
+                "quote": "weekly organizer discrepancies identified",
+            }]),
+            REF,
+        )
+        self.assertEqual(1.0, overlap["score"])
+
+
+if __name__ == "__main__":
+    unittest.main()

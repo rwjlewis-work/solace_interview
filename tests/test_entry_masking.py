@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from langchain_core.documents import Document
+from langchain_core.messages import HumanMessage
 
 from utils.phi import mask_cited_payload, mask_documents, mask_entry_state, mask_text
 from utils.retrieval import BASELINE, format_docs, retrieve
@@ -30,6 +31,39 @@ class EntryMaskingTests(unittest.TestCase):
         self.assertIn("[PHONE]", content)
         self.assertIn("NH-1042", content)
         self.assertNotIn("Ingersoll", content)
+
+    def test_masks_list_based_text_blocks(self):
+        image = {"type": "image_url", "image_url": {"url": "https://example.invalid/chart.png"}}
+        out = mask_entry_state({
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Pt Walter Ingersoll, DOB 11/02/1948 (chart NH-1042)"},
+                    image,
+                    "Call Mr. Ingersoll at 555-123-4567",
+                ],
+            }],
+        })
+        content = out["messages"][0]["content"]
+        self.assertIn("[NAME]", content[0]["text"])
+        self.assertIn("[DOB]", content[0]["text"])
+        self.assertIn("NH-1042", content[0]["text"])
+        self.assertNotIn("Ingersoll", content[0]["text"])
+        self.assertEqual(image, content[1])
+        self.assertIn("[NAME]", content[2])
+        self.assertIn("[PHONE]", content[2])
+        self.assertNotIn("Ingersoll", content[2])
+
+    def test_masks_human_message_content_blocks(self):
+        message = HumanMessage(content=[
+            {"type": "text", "text": "Summarize the chart for Walter Ingersoll"},
+            {"type": "image_url", "image_url": {"url": "https://example.invalid/note.png"}},
+        ])
+        out = mask_entry_state({"messages": [message]})
+        masked = out["messages"][0]
+        self.assertIn("[NAME]", masked.content[0]["text"])
+        self.assertNotIn("Ingersoll", masked.content[0]["text"])
+        self.assertEqual(message.content[1], masked.content[1])
 
     def test_mask_text_is_the_shared_implementation(self):
         masked, kinds = mask_text("DOB 11/02/1948")
