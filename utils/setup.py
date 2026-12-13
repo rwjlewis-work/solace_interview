@@ -5,11 +5,32 @@ from pathlib import Path
 from dotenv import load_dotenv
 ROOT=Path(__file__).resolve().parents[1]
 SHELL_OVERRIDABLE=("LABS_MODEL","LABS_EMBEDDINGS","LABS_JUDGE_MODEL","LABS_VECTORSTORE","OLLAMA_BASE_URL","LANGSMITH_TRACING")
+LOCAL_MODEL="ollama:qwen3.5:9b"
+LOCAL_EMBEDDINGS="ollama:qwen3-embedding:0.6b"
+def ensure_local_runtime(*, tracing: bool|None=None) -> list[str]:
+    """Use local Ollama in this process. Does not write .env. Hosted LABS_* specs are ignored."""
+    pinned=[]
+    for key, default in (
+        ("LABS_MODEL", LOCAL_MODEL),
+        ("LABS_EMBEDDINGS", LOCAL_EMBEDDINGS),
+        ("LABS_JUDGE_MODEL", LOCAL_MODEL),
+    ):
+        current=(os.getenv(key) or "").strip()
+        if not current.startswith("ollama:"):
+            os.environ[key]=default
+            if current:
+                pinned.append(key)
+    os.environ.setdefault("LABS_VECTORSTORE","chroma")
+    os.environ.setdefault("OLLAMA_BASE_URL","http://localhost:11434")
+    if tracing is False:
+        os.environ["LANGSMITH_TRACING"]="false"
+    return pinned
 def load_env():
     exported={k:os.environ[k] for k in SHELL_OVERRIDABLE if os.environ.get(k)}
     load_dotenv(ROOT/".env",override=True)
     os.environ.update(exported)
     os.environ.setdefault("LANGSMITH_TRACING","false")
+    return ensure_local_runtime()
 def quiet_known_warnings():
     import warnings
     warnings.filterwarnings("ignore",message=r".*PydanticSerializationUnexpectedValue.*")

@@ -4,8 +4,10 @@ import argparse,sys,uuid
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]; sys.path.insert(0,str(ROOT))
 def main():
-    from dotenv import load_dotenv
-    load_dotenv(ROOT/".env",override=False)
+    from utils.setup import ensure_local_runtime, load_env, quiet_known_warnings
+    quiet_known_warnings()
+    pinned=load_env()
+    ensure_local_runtime(tracing=False)
     from utils.models import embeddings_id,model_id
     from chart_qa_graph import build_workflow
     from langgraph.checkpoint.memory import InMemorySaver
@@ -15,6 +17,8 @@ def main():
     args=parser.parse_args()
     print("Northfield Health — local chart Q&A (fictional data)")
     print(f"Model: {model_id()} | Embeddings: {embeddings_id()}")
+    if pinned:
+        print("Using local Ollama for this process; hosted .env model specs are ignored.")
     print("No clinical decisions. Never enter real patient information. Type exit to quit.\n")
     graph=build_workflow(checkpointer=InMemorySaver())
     while True:

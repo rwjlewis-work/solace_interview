@@ -8,7 +8,10 @@ DEFAULT_JUDGE_MODEL=DEFAULT_MODEL
 def _local_spec(value: str, setting: str) -> str:
     spec=(value or "").strip()
     if not spec.startswith("ollama:") or not spec.split(":",1)[1]:
-        raise ValueError(f"{setting} must be ollama:model-name; hosted providers are disabled.")
+        raise ValueError(
+            f"{setting} must be ollama:model-name (e.g. ollama:qwen3.5:9b); hosted providers are disabled. "
+            "Use the values in .env.example, or run setup_windows.bat / run_local.bat."
+        )
     return spec
 def model_id() -> str: return _local_spec(os.getenv("LABS_MODEL",DEFAULT_MODEL),"LABS_MODEL")
 def embeddings_id() -> str: return _local_spec(os.getenv("LABS_EMBEDDINGS",DEFAULT_EMBEDDINGS),"LABS_EMBEDDINGS")

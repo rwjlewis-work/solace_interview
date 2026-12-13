@@ -23,9 +23,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-LOCAL_MODEL = "ollama:qwen3.5:9b"
-LOCAL_EMBEDDINGS = "ollama:qwen3-embedding:0.6b"
-
 RESULTS: list[tuple[str, str]] = []
 QUESTION = "What dose of Thrombelix is documented for NH-1042?"
 PATIENT = "NH-1042"
@@ -34,25 +31,11 @@ STUDIO_URL = os.getenv("LANGGRAPH_STUDIO_URL", "http://127.0.0.1:2024")
 
 def _pin_local_runtime() -> str:
     """Use local Ollama for this process. Do not write .env. Do not enable LangSmith."""
-    from utils.setup import load_env, quiet_known_warnings
+    from utils.setup import ensure_local_runtime, load_env, quiet_known_warnings
 
     quiet_known_warnings()
-    load_env()
-    os.environ["LANGSMITH_TRACING"] = "false"
-    pinned = []
-    for key, default in (
-        ("LABS_MODEL", LOCAL_MODEL),
-        ("LABS_EMBEDDINGS", LOCAL_EMBEDDINGS),
-        ("LABS_JUDGE_MODEL", LOCAL_MODEL),
-        ("LABS_VECTORSTORE", "chroma"),
-        ("OLLAMA_BASE_URL", "http://localhost:11434"),
-    ):
-        current = (os.getenv(key) or "").strip()
-        if key.startswith("LABS_") and key != "LABS_VECTORSTORE" and not current.startswith("ollama:"):
-            os.environ[key] = default
-            pinned.append(key)
-        elif not current:
-            os.environ[key] = default
+    pinned = load_env()
+    ensure_local_runtime(tracing=False)
     if pinned:
         return "process-local ollama: pin for " + ", ".join(pinned) + " (hosted .env specs are not used)"
     return f"using {os.environ['LABS_MODEL']} / {os.environ['LABS_EMBEDDINGS']}"

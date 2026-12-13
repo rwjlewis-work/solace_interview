@@ -692,8 +692,10 @@ def build_deep_agent(config: RetrievalConfig = IMPROVED_V2, *, model=None, check
     )
 
 
-# Studio graphs for `langgraph.json`. Built on first attribute access so importing tools or
-# builders (CI tests) does not construct an Ollama client or compile deepagents.
+# Studio graphs for `langgraph.json`. LangGraph resolves `module.__dict__[name]` and
+# treats a zero-arg callable as a factory. These proxies stay in the module dict so
+# `langgraph dev` can see them, and they compile on first call so importing builders
+# (CI tests) does not construct an Ollama client or compile deepagents.
 _STUDIO_GRAPHS: dict[str, object] = {}
 _STUDIO_GRAPH_NAMES = ("rag_graph", "agent_graph", "workflow_graph", "deep_graph")
 STUDIO_GRAPH_EXPORTS = {
@@ -702,6 +704,25 @@ STUDIO_GRAPH_EXPORTS = {
     "chart_qa_workflow": "workflow_graph",
     "chart_qa_deep_agent": "deep_graph",
 }
+
+
+class _LazyStudioGraph:
+    """Zero-arg factory LangGraph can load, plus attribute access for local checks."""
+
+    def __init__(self, key: str):
+        self._key = key
+
+    def _compiled(self):
+        return _studio_graphs()[self._key]
+
+    def __call__(self):
+        return self._compiled()
+
+    def __getattr__(self, name: str):
+        # Dunder lookups (inspect.signature, copy) must not compile the graph.
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._compiled(), name)
 
 
 def compile_studio_graphs(*, model=None, agent=None, checkpointer=None) -> dict[str, object]:
@@ -727,7 +748,7 @@ def _studio_graphs() -> dict[str, object]:
     return _STUDIO_GRAPHS
 
 
-def __getattr__(name: str):
-    if name in _STUDIO_GRAPH_NAMES:
-        return _studio_graphs()[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+rag_graph = _LazyStudioGraph("rag_graph")
+agent_graph = _LazyStudioGraph("agent_graph")
+workflow_graph = _LazyStudioGraph("workflow_graph")
+deep_graph = _LazyStudioGraph("deep_graph")

@@ -98,8 +98,11 @@ class ExposedGraphContractTests(unittest.TestCase):
     def test_importing_chart_module_does_not_eagerly_build_studio_graphs(self):
         import chart_qa_graph as g
 
+        self.assertFalse(g._STUDIO_GRAPHS)
         for name in ("rag_graph", "agent_graph", "workflow_graph", "deep_graph"):
-            self.assertNotIn(name, g.__dict__)
+            export = g.__dict__[name]
+            self.assertTrue(callable(export))
+            self.assertEqual(name, export._key)
 
     def test_rag_graph_starts_at_mask_phi(self):
         compiled = build_rag_graph(model=StubModel())

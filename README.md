@@ -44,7 +44,7 @@ Default local models:
     ollama pull qwen3.5:9b
     ollama pull qwen3-embedding:0.6b
 
-The model factory accepts only ollama: specifications and rejects hosted providers.
+The model factory accepts only ollama: specifications and rejects hosted providers. `check_setup.py`, `run_local.bat`, and `windows_smoke.bat` pin `ollama:qwen3.5:9b` / `ollama:qwen3-embedding:0.6b` for the process if `.env` still has a leftover hosted spec; they do not rewrite `.env`.
 
 ## Windows 11 live smoke
 GitHub Actions runs on Ubuntu with Python 3.11. That suite is the fast deterministic check. It does not start Ollama or Chroma, and a green CI run does not verify Windows 11 installation, live model invocation, Chroma persistence, model-generated answers and citations, or LangGraph Studio.

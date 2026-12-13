@@ -20,8 +20,11 @@ def main():
     check("Python 3.11",py)
     def env():
         from utils.setup import load_env
-        load_env()
-        return ".env loaded" if (ROOT/".env").exists() else ".env absent; defaults active"
+        pinned=load_env()
+        loc=".env loaded" if (ROOT/".env").exists() else ".env absent; defaults active"
+        if pinned:
+            return loc+"; process-local ollama: pin for "+", ".join(pinned)+" (hosted .env specs are not used)"
+        return loc
     check("Environment",env)
     from utils.models import embeddings_id,get_embeddings,get_model,model_id
     def ollama():
