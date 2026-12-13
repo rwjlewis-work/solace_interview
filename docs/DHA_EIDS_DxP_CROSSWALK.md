@@ -46,7 +46,7 @@ Expected outcomes:
 | Invalid sample | approve | RETURNED_FOR_CORRECTION |
 | Valid sample | reject | REJECTED_BY_REVIEWER |
 
-Nine tests cover valid/invalid payloads, missing fields, unsupported resource types, invalid top-level shape, cited policy retrieval, interrupt/resume, approval, rejection, and the non-bypassable validation rule. They are executable evidence; report actual pass/fail only after running them.
+Ten tests cover valid/invalid payloads, missing fields, unsupported resource types, invalid top-level shape, cited policy retrieval, interrupt/resume, approval, rejection, and the non-bypassable validation rule. They are executable evidence; report actual pass/fail only after running them.
 
 ## Boundaries and dependencies
 - All partner and patient identifiers and payloads are synthetic.
