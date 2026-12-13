@@ -19,6 +19,14 @@ from utils.workshop import scoped
 METRICS = ["correctness", "groundedness", "retrieval_relevance", "citation_validity", "citation_quote_overlap",
            "refusal_correctness", "tool_selection", "trajectory_accuracy", "route_correctness", "tool_call_count"]
 
+# Metrics a system is allowed to omit. Every other thresholded metric is mandatory:
+# missing or null values fail the regression gate.
+OPTIONAL_METRICS: dict[str, frozenset[str]] = {
+    "rag": frozenset({"tool_selection", "trajectory_accuracy", "route_correctness", "tool_call_count"}),
+    "agent": frozenset({"route_correctness"}),
+    "workflow": frozenset(),
+}
+
 
 # --------------------------------------------------------------------------------------------------
 # Milestone systems (Lab 4): the RAG pipeline, the agent, and the LangGraph workflow
@@ -189,11 +197,34 @@ def print_scorecard(card: dict, title: str = "") -> None:
         print(f"    {cat:22s} " + "  ".join(f"{k}={v:.2f}" for k, v in scores.items()))
 
 
-def gate(card: dict, thresholds: dict[str, float]) -> list[str]:
-    """Aggregate regression gate: the metrics that fall below their minimum (empty list = pass).
-    Metrics that don't apply to the system (missing from its scorecard) are skipped."""
-    return [f"{m}={card['overall'][m]:.2f} < {floor:.2f}" for m, floor in thresholds.items()
-            if m in card["overall"] and card["overall"][m] is not None and card["overall"][m] < floor]
+def optional_metrics_for(system: str | None) -> frozenset[str]:
+    """Metrics that may be absent from this system's scorecard without failing the gate."""
+    if not system:
+        return frozenset()
+    return OPTIONAL_METRICS.get(system, frozenset())
+
+
+def gate(card: dict, thresholds: dict[str, float], *, system: str | None = None) -> list[str]:
+    """Aggregate regression gate: mandatory metrics that are missing, null, or below their floor.
+
+    Empty list = pass. Optional metrics for `system` are skipped when missing or null.
+    Unknown or omitted `system` treats every thresholded metric as mandatory.
+    """
+    overall = card.get("overall") or {}
+    optional = optional_metrics_for(system)
+    problems: list[str] = []
+    for metric, floor in thresholds.items():
+        if str(metric).startswith("_"):
+            continue
+        value = overall.get(metric)
+        if value is None:
+            if metric in optional:
+                continue
+            problems.append(f"{metric}=missing")
+            continue
+        if value < floor:
+            problems.append(f"{metric}={value:.2f} < {floor:.2f}")
+    return problems
 
 
 def regressions(baseline: dict, candidate: dict, metric: str = "correctness") -> list[dict]:

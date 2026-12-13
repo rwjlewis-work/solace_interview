@@ -26,9 +26,9 @@ def main():
             return loc+"; process-local ollama: pin for "+", ".join(pinned)+" (hosted .env specs are not used)"
         return loc
     check("Environment",env)
-    from utils.models import embeddings_id,get_embeddings,get_model,model_id
+    from utils.models import embeddings_id,get_embeddings,get_model,model_id,ollama_base_url
     def ollama():
-        url=os.getenv("OLLAMA_BASE_URL","http://localhost:11434").rstrip("/")+"/api/tags"
+        url=ollama_base_url()+"/api/tags"
         with urllib.request.urlopen(url,timeout=5) as response: names=[m["name"] for m in json.load(response).get("models",[])]
         specs=(model_id(),embeddings_id())
         missing=[s.split(":",1)[1] for s in specs if not any(n==s.split(":",1)[1] or n.startswith(s.split(":",1)[1]+":") for n in names)]

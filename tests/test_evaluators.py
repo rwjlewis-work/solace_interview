@@ -64,7 +64,7 @@ class CitationValidityTests(unittest.TestCase):
             INPUTS,
             _outputs([{
                 "doc_id": "NH-1042-01-medication-list",
-                "section": "active-medications",
+                "section": "reconciliation-summary",
                 "quote": "weekly pill organizer",
             }]),
             REF,
@@ -93,6 +93,19 @@ class CitationValidityTests(unittest.TestCase):
             REF,
         )
         self.assertEqual(1.0, overlap["score"])
+
+    def test_markdown_quote_must_be_in_the_cited_section(self):
+        wrong_section = citation_validity(
+            INPUTS,
+            _outputs([{
+                "doc_id": "NH-1042-01-medication-list",
+                "section": "active-medications",
+                "quote": "weekly pill organizer",
+            }]),
+            REF,
+        )
+        self.assertFalse(wrong_section["score"])
+        self.assertIn("quote not found in section", wrong_section["comment"])
 
 
 if __name__ == "__main__":

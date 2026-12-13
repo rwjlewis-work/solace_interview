@@ -370,6 +370,53 @@ class MissingSessionPatientTests(unittest.TestCase):
         content = last.content if hasattr(last, "content") else last["content"]
         self.assertIn("session patient ID", content)
 
+    def test_agent_wrapper_propagates_graph_input_fallback_into_nested_context(self):
+        from langgraph.graph import END, START, StateGraph
+        from typing_extensions import TypedDict
+
+        class AgentState(TypedDict, total=False):
+            messages: list
+            patient_id: str | None
+
+        seen: dict = {}
+
+        def inner(state: AgentState, runtime=None) -> dict:
+            seen["ran"] = True
+            seen["context"] = getattr(runtime, "context", None)
+            seen["tool"] = lookup_structured_record.func(
+                "NH-1028",
+                "MedicationStatement",
+                contains="Thrombelix",
+                runtime=runtime,
+            )
+            return {}
+
+        builder = StateGraph(AgentState)
+        builder.add_node("inner", inner)
+        builder.add_edge(START, "inner")
+        builder.add_edge("inner", END)
+        wrapped = with_entry_masking(builder.compile(), name="chart_qa_agent")
+
+        with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "1"}):
+            out = wrapped.invoke(
+                {
+                    "messages": [{"role": "user", "content": "current anticoagulant?"}],
+                    "patient_id": "NH-1042",
+                },
+                {"configurable": {"thread_id": "agent-graph-fallback"}},
+            )
+
+        self.assertTrue(seen.get("ran"))
+        context = seen.get("context")
+        patient_id = context.get("patient_id") if isinstance(context, dict) else getattr(context, "patient_id", None)
+        self.assertEqual("NH-1042", patient_id)
+        tool_out = seen.get("tool") or ""
+        self.assertIn("NH-1042", tool_out)
+        self.assertIn("Thrombelix", tool_out)
+        self.assertNotIn("Refusing", tool_out)
+        self.assertNotIn("fhir/NH-1028", tool_out)
+        self.assertTrue(out.get("messages"))
+
 
 if __name__ == "__main__":
     unittest.main()

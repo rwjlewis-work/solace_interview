@@ -129,12 +129,46 @@ def roster() -> dict:
     return {k: v for k, v in data.items() if not k.startswith("_")}
 
 
+_PATIENT_ID = re.compile(r"^NH-\d{4}$")
+
+
+def normalize_patient_id(value: object) -> str | None:
+    """Return a roster `NH-####` ID, or None if the value is missing or not approved.
+
+    Whitespace is stripped first. The ID must match `NH-\\d{4}` and appear in the
+    approved roster. Callers must reject a None result before any filesystem use.
+    """
+    if not isinstance(value, str):
+        return None
+    pid = value.strip()
+    if not pid or not _PATIENT_ID.fullmatch(pid):
+        return None
+    if pid not in roster():
+        return None
+    return pid
+
+
+def fhir_record_path(patient_id: object) -> Path:
+    """Filesystem path for a roster patient's FHIR JSON, confined to `FHIR_DIR`.
+
+    Raises ValueError for an invalid identifier and KeyError if the roster ID has
+    no file. The path is resolved only after the identifier is accepted.
+    """
+    pid = normalize_patient_id(patient_id)
+    if pid is None:
+        raise ValueError("Invalid patient identifier.")
+    root = FHIR_DIR.resolve()
+    path = (root / f"{pid}.json").resolve()
+    if not path.is_relative_to(root):
+        raise ValueError("Invalid patient identifier.")
+    if not path.is_file():
+        raise KeyError(f"No structured record for {pid!r}")
+    return path
+
+
 @lru_cache(maxsize=None)
 def load_fhir(patient_id: str) -> dict:
-    path = FHIR_DIR / f"{patient_id}.json"
-    if not path.exists():
-        raise KeyError(f"No structured record for {patient_id!r}")
-    return json.loads(path.read_text())
+    return json.loads(fhir_record_path(patient_id).read_text())
 
 
 def load_policy(name: str) -> str:

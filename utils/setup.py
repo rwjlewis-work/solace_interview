@@ -1,53 +1,84 @@
 """Load local demo configuration; LangSmith is optional."""
+
 from __future__ import annotations
-import os,sys
+
+import os
+import sys
 from pathlib import Path
+
 from dotenv import load_dotenv
-ROOT=Path(__file__).resolve().parents[1]
-SHELL_OVERRIDABLE=("LABS_MODEL","LABS_EMBEDDINGS","LABS_JUDGE_MODEL","LABS_VECTORSTORE","OLLAMA_BASE_URL","LANGSMITH_TRACING")
-LOCAL_MODEL="ollama:qwen3.5:9b"
-LOCAL_EMBEDDINGS="ollama:qwen3-embedding:0.6b"
-def ensure_local_runtime(*, tracing: bool|None=None) -> list[str]:
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELL_OVERRIDABLE = (
+    "LABS_MODEL",
+    "LABS_EMBEDDINGS",
+    "LABS_JUDGE_MODEL",
+    "LABS_VECTORSTORE",
+    "OLLAMA_BASE_URL",
+    "LABS_ALLOW_REMOTE_OLLAMA",
+    "LANGSMITH_TRACING",
+)
+LOCAL_MODEL = "ollama:qwen3.5:9b"
+LOCAL_EMBEDDINGS = "ollama:qwen3-embedding:0.6b"
+
+
+def ensure_local_runtime(*, tracing: bool | None = None) -> list[str]:
     """Use local Ollama in this process. Does not write .env. Hosted LABS_* specs are ignored."""
-    pinned=[]
+    pinned = []
     for key, default in (
         ("LABS_MODEL", LOCAL_MODEL),
         ("LABS_EMBEDDINGS", LOCAL_EMBEDDINGS),
         ("LABS_JUDGE_MODEL", LOCAL_MODEL),
     ):
-        current=(os.getenv(key) or "").strip()
+        current = (os.getenv(key) or "").strip()
         if not current.startswith("ollama:"):
-            os.environ[key]=default
+            os.environ[key] = default
             if current:
                 pinned.append(key)
-    os.environ.setdefault("LABS_VECTORSTORE","chroma")
-    os.environ.setdefault("OLLAMA_BASE_URL","http://localhost:11434")
+    os.environ.setdefault("LABS_VECTORSTORE", "chroma")
+    os.environ.setdefault("OLLAMA_BASE_URL", "http://localhost:11434")
     if tracing is False:
-        os.environ["LANGSMITH_TRACING"]="false"
+        os.environ["LANGSMITH_TRACING"] = "false"
     return pinned
+
+
 def load_env():
-    exported={k:os.environ[k] for k in SHELL_OVERRIDABLE if os.environ.get(k)}
-    load_dotenv(ROOT/".env",override=True)
+    exported = {k: os.environ[k] for k in SHELL_OVERRIDABLE if os.environ.get(k)}
+    load_dotenv(ROOT / ".env", override=True)
     os.environ.update(exported)
-    os.environ.setdefault("LANGSMITH_TRACING","false")
+    os.environ.setdefault("LANGSMITH_TRACING", "false")
     return ensure_local_runtime()
+
+
 def quiet_known_warnings():
     import warnings
-    warnings.filterwarnings("ignore",message=r".*PydanticSerializationUnexpectedValue.*")
-    warnings.filterwarnings("ignore",message=r".*Pydantic serializer warnings.*")
-    warnings.filterwarnings("ignore",category=UserWarning,module=r"pydantic.*")
-def init_lab(*,require_langsmith=False,quiet=False):
-    quiet_known_warnings(); load_env()
-    if str(ROOT) not in sys.path: sys.path.insert(0,str(ROOT))
-    from utils.models import embeddings_id,judge_model_id,model_id
-    tracing=os.getenv("LANGSMITH_TRACING","false").lower()=="true"
+
+    warnings.filterwarnings("ignore", message=r".*PydanticSerializationUnexpectedValue.*")
+    warnings.filterwarnings("ignore", message=r".*Pydantic serializer warnings.*")
+    warnings.filterwarnings("ignore", category=UserWarning, module=r"pydantic.*")
+
+
+def init_lab(*, require_langsmith=False, quiet=False):
+    quiet_known_warnings()
+    load_env()
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from utils.models import embeddings_id, judge_model_id, model_id, ollama_base_url
+
+    tracing = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
     if require_langsmith and not os.getenv("LANGSMITH_API_KEY"):
         raise RuntimeError("This optional operation needs LANGSMITH_API_KEY; local execution does not.")
     if tracing and not os.getenv("LANGSMITH_API_KEY"):
         raise RuntimeError("Tracing is enabled but LANGSMITH_API_KEY is missing. Set LANGSMITH_TRACING=false.")
-    info={"runtime":"local Ollama","tracing":"LangSmith opt-in" if tracing else "disabled (local)",
-          "model":model_id(),"embeddings":embeddings_id(),"judge_model":judge_model_id(),
-          "ollama_base_url":os.getenv("OLLAMA_BASE_URL","http://localhost:11434")}
+    info = {
+        "runtime": "local Ollama",
+        "tracing": "LangSmith opt-in" if tracing else "disabled (local)",
+        "model": model_id(),
+        "embeddings": embeddings_id(),
+        "judge_model": judge_model_id(),
+        "ollama_base_url": ollama_base_url(),
+    }
     if not quiet:
-        for k,v in info.items(): print(f"{k:18s}: {v}")
+        for k, v in info.items():
+            print(f"{k:18s}: {v}")
     return info

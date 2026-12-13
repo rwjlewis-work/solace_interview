@@ -28,6 +28,7 @@ RESULTS: list[tuple[str, str]] = []
 QUESTION = "What dose of Thrombelix is documented for NH-1042?"
 PATIENT = "NH-1042"
 MEDICATION = "Thrombelix"
+DOCUMENTED_DOSE = "2.5 mg"
 STUDIO_URL = os.getenv("LANGGRAPH_STUDIO_URL", "http://127.0.0.1:2024")
 
 
@@ -113,24 +114,28 @@ def _citations_for_check(payload: dict) -> list:
 
 
 def assert_patient_medication_answer(payload: dict) -> None:
-    """Require the answer and a patient citation to refer to the requested medication."""
+    """Require a grounded Thrombelix dose answer from this patient's chart."""
     text = (payload.get("answer") or "").strip()
     citations = _citations_for_check(payload)
     if MEDICATION.lower() not in text.lower():
         raise RuntimeError(f"answer did not mention {MEDICATION}: {text[:120]!r}")
+    if DOCUMENTED_DOSE.lower() not in text.lower():
+        raise RuntimeError(
+            f"answer did not mention the documented {MEDICATION} dose {DOCUMENTED_DOSE}: {text[:120]!r}"
+        )
     matching = []
     for citation in citations:
         doc_id = _citation_field(citation, "doc_id")
         if PATIENT not in doc_id:
             continue
         source = f"{_citation_field(citation, 'quote')}\n{_citation_source_text(citation)}"
-        if MEDICATION.lower() in source.lower():
+        if MEDICATION.lower() in source.lower() and DOCUMENTED_DOSE.lower() in source.lower():
             matching.append(citation)
     if not matching:
         ids = [_citation_field(citation, "doc_id") for citation in citations]
         quotes = [_citation_field(citation, "quote") for citation in citations]
         raise RuntimeError(
-            f"expected a {PATIENT} citation whose source mentions {MEDICATION}; "
+            f"expected a {PATIENT} citation whose source mentions {MEDICATION} {DOCUMENTED_DOSE}; "
             f"citations={ids}; quotes={quotes}"
         )
 
@@ -205,14 +210,10 @@ def main() -> int:
         out = rag_answer(QUESTION, PATIENT)
         payload = _answer_dict(out.get("answer"))
         text = (payload.get("answer") or "").strip()
-        citations = payload.get("citations") or []
+        citations = _citations_for_check(payload)
         if not text:
             raise RuntimeError("rag_answer returned an empty answer")
-        ids = [c.get("doc_id") if isinstance(c, dict) else getattr(c, "doc_id", None) for c in citations]
-        if not citations or not any(str(i).startswith(PATIENT) for i in ids):
-            raise RuntimeError(
-                f"expected {PATIENT} citations, got {ids}; disposition={payload.get('disposition')!r}; {text[:120]!r}"
-            )
+        assert_patient_medication_answer(payload)
         return f"{payload.get('disposition')}; {len(citations)} citation(s); {text[:80]!r}"
 
     check("Live answers + citations", live_rag_answer)

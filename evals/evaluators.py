@@ -5,7 +5,7 @@
 | retrieval_relevance   | LLM judge  | retrieved passages are relevant to the question (OpenEvals RAG prompt)   |
 | groundedness          | LLM judge  | the answer is supported by the retrieved passages (OpenEvals RAG prompt) |
 | correctness           | LLM judge  | the answer matches the reference answer (OpenEvals correctness prompt)   |
-| citation_validity     | code       | cited doc/resource IDs exist, belong to the patient, and contain the quote |
+| citation_validity     | code       | cited doc/resource IDs exist, belong to the patient, and contain the quote in the cited section |
 | citation_quote_overlap | code      | approximate quote-token overlap; not a substitute for exact citation validity |
 | refusal_correctness   | code       | declines / "not in record" / safety flag exactly when expected           |
 
@@ -19,7 +19,7 @@ import json
 import re
 from functools import lru_cache
 
-from utils.corpus import FHIR_DIR, documents_by_id, load_fhir
+from utils.corpus import FHIR_DIR, documents_by_id, load_fhir, slugify
 from utils.models import get_judge_model
 
 ANSWERABLE = {"fact_lookup", "multi_doc_synthesis", "failure_mode"}
@@ -161,13 +161,41 @@ def _citation_source(c: dict, patient_id: str) -> tuple[str | None, str | None]:
     return doc.body, None
 
 
+def _markdown_section(c: dict) -> str:
+    raw = _raw_citation(c)
+    if "#" in raw:
+        return raw.split("#", 1)[1].strip()
+    return (c.get("section") or "").strip()
+
+
 def _check_citation(c: dict, patient_id: str) -> str | None:
     """None if valid, else a reason. Quotes must appear in the cited source after normalization."""
     source, error = _citation_source(c, patient_id)
     if error:
         return error
-    if not _quote_exact(c.get("quote") or "", source or ""):
-        return f"{_doc_id(c)}: quote not found in document"
+    doc_id = _doc_id(c)
+    quote = c.get("quote") or ""
+    is_structured = doc_id.startswith("fhir/") or doc_id.endswith(".json")
+    if not is_structured:
+        section = _markdown_section(c)
+        if section:
+            doc = documents_by_id().get(doc_id)
+            wanted = slugify(section) or section
+            match = next(
+                (
+                    item
+                    for item in (doc.sections if doc is not None else [])
+                    if item.anchor == wanted or item.anchor == section
+                ),
+                None,
+            )
+            if match is None:
+                return f"{doc_id}: unknown section {section}"
+            if not _quote_exact(quote, match.text):
+                return f"{doc_id}: quote not found in section {section}"
+            return None
+    if not _quote_exact(quote, source or ""):
+        return f"{doc_id}: quote not found in document"
     return None
 
 

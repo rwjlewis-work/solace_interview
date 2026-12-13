@@ -134,11 +134,59 @@ def _with_message_content(message: Any, content: Any) -> Any:
     return message
 
 
+_NON_TEXT_BLOCK_TYPES = {
+    "image",
+    "image_url",
+    "input_image",
+    "file",
+    "input_file",
+    "audio",
+    "input_audio",
+    "video",
+}
+_NON_TEXT_PLACEHOLDER = {"type": "text", "text": "[NON-TEXT]"}
+NON_TEXT_INPUT_REJECTED = (
+    "Image and other non-text inputs are not accepted. "
+    "Text masking cannot de-identify screenshots or scanned documents."
+)
+
+
+class NonTextInputRejected(ValueError):
+    """Raised when a turn includes image or other non-text content."""
+
+
+def _is_non_text_block(block: Mapping[str, Any]) -> bool:
+    block_type = str(block.get("type") or "").strip().lower()
+    if block_type in _NON_TEXT_BLOCK_TYPES:
+        return True
+    return any(key in block for key in ("image_url", "image", "file", "audio", "video"))
+
+
+def content_has_non_text(content: Any) -> bool:
+    """True if message content includes image or other non-text payloads."""
+    if isinstance(content, (list, tuple)):
+        return any(content_has_non_text(item) for item in content)
+    if isinstance(content, Mapping):
+        if _is_non_text_block(content):
+            return True
+        nested = content.get("content")
+        if isinstance(nested, (str, list, tuple, Mapping)):
+            return content_has_non_text(nested)
+        return not isinstance(content.get("text"), str) and content.get("type") not in {None, "text"}
+    return content is not None and not isinstance(content, str)
+
+
+def state_has_non_text(state: Mapping[str, Any]) -> bool:
+    messages = state.get("messages") or []
+    return any(content_has_non_text(_message_content(message)) for message in messages)
+
+
 def mask_message_content(content: Any) -> tuple[Any, list[str]]:
     """Mask identifiers in string or structured message content.
 
     LangChain messages may use a string or a list of content blocks. Text blocks are
-    inspected recursively. Non-text blocks such as images are copied through unchanged.
+    inspected recursively. Images and other non-text blocks are replaced with a
+    `[NON-TEXT]` placeholder because pixel/binary payloads cannot be identifier-masked.
     """
     if isinstance(content, str):
         return mask_text(content)
@@ -154,6 +202,8 @@ def mask_message_content(content: Any) -> tuple[Any, list[str]]:
         masked_items, kinds = mask_message_content(list(content))
         return tuple(masked_items), kinds
     if isinstance(content, Mapping):
+        if _is_non_text_block(content):
+            return dict(_NON_TEXT_PLACEHOLDER), ["non_text"]
         masked_block = dict(content)
         kinds = []
         text = masked_block.get("text")
@@ -164,8 +214,10 @@ def mask_message_content(content: Any) -> tuple[Any, list[str]]:
         if isinstance(nested, (str, list, tuple, Mapping)):
             masked_block["content"], nested_kinds = mask_message_content(nested)
             kinds.extend(nested_kinds)
+        if not isinstance(text, str) and not isinstance(nested, (str, list, tuple, Mapping)):
+            return dict(_NON_TEXT_PLACEHOLDER), ["non_text"]
         return masked_block, kinds
-    return content, []
+    return dict(_NON_TEXT_PLACEHOLDER) if content is not None else content, (["non_text"] if content is not None else [])
 
 
 def mask_entry_state(state: Mapping[str, Any]) -> dict[str, Any]:

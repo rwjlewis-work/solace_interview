@@ -35,7 +35,7 @@ from langsmith import traceable
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
-from utils.corpus import DATA_DIR, load_fhir
+from utils.corpus import DATA_DIR, load_fhir, normalize_patient_id
 from utils.models import get_model
 from utils.prompts import get_prompt
 from utils.retrieval import BASELINE, DATE_AWARE_RULES, IMPROVED_V1, IMPROVED_V2, RetrievalConfig, format_docs, retrieve
@@ -80,9 +80,8 @@ class ChartContext:
 
 
 def _clean_patient_id(value: object) -> str | None:
-    if isinstance(value, str):
-        return value.strip() or None
-    return None
+    """Accept only a roster `NH-####` ID. Invalid values are rejected, not stripped through."""
+    return normalize_patient_id(value)
 
 
 def _context_patient(runtime: ToolRuntime | Runtime | None) -> str | None:
@@ -173,6 +172,33 @@ def _scoped_patient_id(
     return pid, None
 
 
+MISSING_SAFETY_SESSION_PATIENT = (
+    "A session patient ID is required before filing a safety event. "
+    "Refusing to attribute the event to a model-supplied chart."
+)
+
+
+def _session_safety_patient(
+    runtime: ToolRuntime | None,
+    patient_id: str | None,
+) -> tuple[str | None, str | None]:
+    """Patient ID for a safety-event filing.
+
+    When a tool runtime is present, only the trusted session context is used.
+    A conflicting model-supplied patient ID is ignored. Direct invokes without
+    a runtime (workflow `file_event`, local helpers) may pass a roster ID.
+    """
+    bound = _context_patient(runtime)
+    patient_id = _clean_patient_id(patient_id)
+    if runtime is not None:
+        if bound:
+            return bound, None
+        return None, MISSING_SAFETY_SESSION_PATIENT
+    if not patient_id:
+        return None, "A patient_id is required."
+    return patient_id, None
+
+
 def answer_format(model, schema=None):
     """How to enforce the answer schema (default `ChartAnswer`). Hosted OpenAI models use native structured
     output. Local Ollama models get `ToolStrategy`: native JSON mode there suppresses tool calls entirely."""
@@ -234,7 +260,7 @@ def lookup_structured_record(
         return err
     try:
         record = load_fhir(pid)
-    except KeyError as exc:
+    except (KeyError, ValueError) as exc:
         return str(exc)
     rows = record.get(resource_type, [])
     if contains:
@@ -255,25 +281,39 @@ _event_ids = itertools.count(1)
 
 
 @tool
-def file_safety_event(patient_id: str, event_type: str, summary: str, source_doc_id: str) -> str:
+def file_safety_event(
+    event_type: str,
+    summary: str,
+    source_doc_id: str,
+    patient_id: str | None = None,
+    runtime: ToolRuntime = None,
+) -> str:
     """Append a synthetic patient-safety event to the in-memory demo log.
 
     REQUIRES HUMAN APPROVAL: the run pauses until a reviewer approves, edits, or rejects.
     Approval does not persist the event. This is not a durable incident history, operational
     reporting-system integration, or enterprise audit trail.
 
+    The filed patient ID comes from trusted runtime session context when a tool
+    runtime is present. A model-supplied `patient_id` is ignored if it conflicts
+    with that session. Filing is refused when a runtime is present and no session
+    patient is bound.
+
     For production, integrate with an authenticated, durable incident-management or clinical
     safety-reporting system, with audit history and appropriate access controls.
     """
+    pid, err = _session_safety_patient(runtime, patient_id)
+    if err:
+        return err
     event = {
         "event_id": f"SE-{next(_event_ids):04d}",
-        "patient_id": patient_id,
+        "patient_id": pid,
         "event_type": event_type,
         "summary": summary,
         "source_doc_id": source_doc_id,
     }
     SAFETY_EVENT_LOG.append(event)
-    return f"Filed synthetic safety event {event['event_id']} for {patient_id} ({event_type})."
+    return f"Filed synthetic safety event {event['event_id']} for {pid} ({event_type})."
 
 
 # --------------------------------------------------------------------------------------------------
@@ -350,10 +390,26 @@ class RagState(TypedDict, total=False):
 
 
 def mask_phi(state: dict) -> dict:
-    """Shared first-step identifier mask for every exposed graph (`question` and/or `messages`)."""
-    from utils.phi import mask_entry_state
+    """Shared first-step identifier mask for every exposed graph (`question` and/or `messages`).
 
+    Image and other non-text inputs are rejected. Text masking cannot inspect pixels, and this
+    demo has no image-deidentification pipeline.
+    """
+    from utils.phi import NonTextInputRejected, NON_TEXT_INPUT_REJECTED, mask_entry_state, state_has_non_text
+
+    if isinstance(state, dict) and state_has_non_text(state):
+        raise NonTextInputRejected(NON_TEXT_INPUT_REJECTED)
     return mask_entry_state(state)
+
+
+def _session_invoke_context(runtime: Runtime | None, patient_id: str):
+    """Carry the resolved session patient into the inner graph's tool runtime."""
+    ctx = getattr(runtime, "context", None) if runtime is not None else None
+    if isinstance(ctx, dict):
+        return {**ctx, "patient_id": patient_id}
+    if isinstance(ctx, ChartContext):
+        return ChartContext(patient_id=patient_id)
+    return {"patient_id": patient_id}
 
 
 def with_entry_masking(graph, *, name: str | None = None):
@@ -371,7 +427,7 @@ def with_entry_masking(graph, *, name: str | None = None):
         )
         if not pid:
             return _missing_patient_result(state)
-        return graph.invoke(state, config, context=getattr(runtime, "context", None))
+        return graph.invoke(state, config, context=_session_invoke_context(runtime, pid))
 
     g = StateGraph(schema, context_schema=ChartContext)
     g.add_node("mask_phi", _mask)
@@ -694,6 +750,7 @@ def build_hitl_agent(
             ToolCallLimitMiddleware(run_limit=tool_call_limit, exit_behavior="end"),
             HumanInTheLoopMiddleware(interrupt_on={"file_safety_event": True}),
         ],
+        context_schema=ChartContext,
         checkpointer=checkpointer,
         name=name,
     )
@@ -749,6 +806,7 @@ def build_deep_agent(config: RetrievalConfig = IMPROVED_V2, *, model=None, check
         middleware=pii_middleware(),
         interrupt_on={"file_safety_event": True},
         response_format=answer_format(model),
+        context_schema=ChartContext,
         checkpointer=checkpointer,
         name=name,
     )

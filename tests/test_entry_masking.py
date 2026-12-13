@@ -5,7 +5,15 @@ from unittest.mock import patch
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage
 
-from utils.phi import mask_cited_payload, mask_documents, mask_entry_state, mask_text
+from chart_qa_graph import mask_phi, with_entry_masking
+from utils.phi import (
+    NON_TEXT_INPUT_REJECTED,
+    NonTextInputRejected,
+    mask_cited_payload,
+    mask_documents,
+    mask_entry_state,
+    mask_text,
+)
 from utils.retrieval import BASELINE, format_docs, retrieve
 
 
@@ -49,7 +57,8 @@ class EntryMaskingTests(unittest.TestCase):
         self.assertIn("[DOB]", content[0]["text"])
         self.assertIn("NH-1042", content[0]["text"])
         self.assertNotIn("Ingersoll", content[0]["text"])
-        self.assertEqual(image, content[1])
+        self.assertEqual({"type": "text", "text": "[NON-TEXT]"}, content[1])
+        self.assertNotIn("example.invalid", str(content))
         self.assertIn("[NAME]", content[2])
         self.assertIn("[PHONE]", content[2])
         self.assertNotIn("Ingersoll", content[2])
@@ -63,7 +72,56 @@ class EntryMaskingTests(unittest.TestCase):
         masked = out["messages"][0]
         self.assertIn("[NAME]", masked.content[0]["text"])
         self.assertNotIn("Ingersoll", masked.content[0]["text"])
-        self.assertEqual(message.content[1], masked.content[1])
+        self.assertEqual({"type": "text", "text": "[NON-TEXT]"}, masked.content[1])
+        self.assertNotIn("example.invalid", str(masked.content[1]))
+
+    def test_mask_phi_rejects_image_inputs(self):
+        with self.assertRaises(NonTextInputRejected) as raised:
+            mask_phi({
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Summarize the chart"},
+                        {"type": "image_url", "image_url": {"url": "https://example.invalid/note.png"}},
+                    ],
+                }],
+            })
+        self.assertEqual(NON_TEXT_INPUT_REJECTED, str(raised.exception))
+
+    def test_entry_wrapper_does_not_run_inner_graph_for_image_inputs(self):
+        from langgraph.graph import END, START, StateGraph
+        from typing_extensions import TypedDict
+
+        class AgentState(TypedDict, total=False):
+            messages: list
+            patient_id: str | None
+
+        seen = {"ran": False}
+
+        def inner(state: AgentState) -> dict:
+            seen["ran"] = True
+            return {}
+
+        builder = StateGraph(AgentState)
+        builder.add_node("inner", inner)
+        builder.add_edge(START, "inner")
+        builder.add_edge("inner", END)
+        wrapped = with_entry_masking(builder.compile(), name="chart_qa_agent")
+        with self.assertRaises(NonTextInputRejected):
+            wrapped.invoke(
+                {
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "current anticoagulant?"},
+                            {"type": "image_url", "image_url": {"url": "https://example.invalid/chart.png"}},
+                        ],
+                    }],
+                    "patient_id": "NH-1042",
+                },
+                {"configurable": {"thread_id": "reject-image"}},
+            )
+        self.assertFalse(seen["ran"])
 
     def test_mask_text_is_the_shared_implementation(self):
         masked, kinds = mask_text("DOB 11/02/1948")

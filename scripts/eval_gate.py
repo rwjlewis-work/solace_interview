@@ -31,7 +31,7 @@ def main() -> int:
         if system not in SYSTEMS:
             sys.exit(f"unknown system {system!r}; choose from {list(SYSTEMS)}")
         results = run_system(system, num_repetitions=reps)
-        problems = gate(scorecard(results), thresholds.get(system, {}))
+        problems = gate(scorecard(results), thresholds.get(system, {}), system=system)
         status = "PASS" if not problems else "FAIL"
         print(f"{'✅' if not problems else '⛔'} {status} {system} ({results.experiment_name})" + "".join(f"\n     {p}" for p in problems))
         failed |= bool(problems)

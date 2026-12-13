@@ -66,6 +66,28 @@ class SmokeAnswerValidationTests(unittest.TestCase):
                 }],
             })
 
+    def test_medication_mention_without_documented_dose_fails(self):
+        with self.assertRaises(RuntimeError):
+            assert_patient_medication_answer({
+                "answer": "NH-1042 is documented on Thrombelix.",
+                "citations": [{
+                    "doc_id": "NH-1042-04-progress-note",
+                    "section": "assessment-and-plan",
+                    "quote": "Thrombelix 2.5 mg by mouth twice daily started today",
+                }],
+            })
+
+    def test_unrelated_patient_citation_fails_even_if_answer_has_dose(self):
+        with self.assertRaises(RuntimeError):
+            assert_patient_medication_answer({
+                "answer": "NH-1042 is on Thrombelix 2.5 mg twice daily.",
+                "citations": [{
+                    "doc_id": "NH-1042-02-problem-list",
+                    "section": "header",
+                    "quote": "chronic kidney disease",
+                }],
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,7 +25,9 @@ import hashlib
 import os
 import re
 import threading
+import time
 import warnings
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 
 from langchain_core.documents import Document
@@ -148,7 +150,8 @@ def structure_chunks(docs, chunk_size: int = 800, chunk_overlap: int = 0) -> lis
                     current = ""
                 else:
                     tail = current[-chunk_overlap:] if chunk_overlap and current else ""
-                    current = f"{tail}\n\n{block}".strip() if tail else block
+                    candidate = f"{tail}\n\n{block}".strip() if tail else block
+                    current = candidate if len(candidate) <= chunk_size else block
             if current:
                 pieces.append(current)
             for piece in pieces:
@@ -171,19 +174,88 @@ def chunk_corpus(config: RetrievalConfig = BASELINE, docs=None) -> list[Document
 
 _STORES: dict[str, object] = {}
 _BUILD_LOCK = threading.Lock()  # agents call tools in parallel threads; build/open each index exactly once
+_FP_CACHE: dict[str, str] = {}  # cheap file-stat key -> content fingerprint
+
+
+def _retrievable_chart_paths() -> list:
+    return sorted(p for p in CHARTS_DIR.glob("*/*.md") if p.name not in EXCLUDED_FROM_RETRIEVAL)
+
+
+def _corpus_stat_key() -> str:
+    """Cheap corpus identity from path, mtime, and size. Avoids re-reading files on cache hits."""
+    hasher = hashlib.sha1()
+    paths = _retrievable_chart_paths()
+    hasher.update(str(len(paths)).encode())
+    for path in paths:
+        stat = path.stat()
+        hasher.update(path.relative_to(CHARTS_DIR).as_posix().encode())
+        hasher.update(b"\0")
+        hasher.update(str(stat.st_mtime_ns).encode())
+        hasher.update(b"\0")
+        hasher.update(str(stat.st_size).encode())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
 
 
 def _corpus_fingerprint() -> str:
     """Hash retrievable chart files. Changes when identity or contents change, even if chunk count does not."""
+    stat_key = _corpus_stat_key()
+    cached = _FP_CACHE.get(stat_key)
+    if cached:
+        return cached
     hasher = hashlib.sha1()
-    paths = sorted(p for p in CHARTS_DIR.glob("*/*.md") if p.name not in EXCLUDED_FROM_RETRIEVAL)
+    paths = _retrievable_chart_paths()
     hasher.update(str(len(paths)).encode())
     for path in paths:
         hasher.update(path.relative_to(CHARTS_DIR).as_posix().encode())
         hasher.update(b"\0")
         hasher.update(path.read_bytes())
         hasher.update(b"\0")
-    return hasher.hexdigest()[:12]
+    fingerprint = hasher.hexdigest()[:12]
+    _FP_CACHE.clear()
+    _FP_CACHE[stat_key] = fingerprint
+    return fingerprint
+
+
+@contextmanager
+def _chroma_build_lock():
+    """Serialize collection init/rebuild across processes that share `.chroma/`."""
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    lock_path = CHROMA_DIR / ".build.lock"
+    handle = open(lock_path, "a+b")
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            handle.close()
 
 
 def _collection_name(config: RetrievalConfig) -> str:
@@ -201,7 +273,8 @@ def build_vectorstore(config: RetrievalConfig = BASELINE, *, rebuild: bool = Fal
     invalidates both the persisted Chroma collection and the in-process `_STORES` cache.
 
     Pass `rebuild=True` to drop and re-index the current collection (same sources, same config).
-    Delete `.chroma/` to drop all persisted indexes. Thread-safe.
+    Delete `.chroma/` to drop all persisted indexes. Thread-safe and process-safe for a shared
+    `.chroma/` directory.
     """
     key = _collection_name(config)
     if key in _STORES and not rebuild:
@@ -212,7 +285,8 @@ def build_vectorstore(config: RetrievalConfig = BASELINE, *, rebuild: bool = Fal
         prefix = f"chart-{config.chunk_key()}-"
         for stale_key in [k for k in _STORES if k.startswith(prefix) and k != key]:
             _STORES.pop(stale_key, None)
-        return _build_vectorstore(config, key, rebuild=rebuild, verbose=verbose)
+        with _chroma_build_lock():
+            return _build_vectorstore(config, key, rebuild=rebuild, verbose=verbose)
 
 
 def _build_vectorstore(config: RetrievalConfig, key: str, *, rebuild: bool, verbose: bool):
