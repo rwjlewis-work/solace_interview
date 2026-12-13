@@ -21,7 +21,7 @@ def main():
         question=input(f"[{args.patient}] Ask about this chart: ").strip()
         if question.lower() in {"exit","quit"}: return 0
         if not question: continue
-        config={"configurable":{"thread_id":str(uuid.uuid4())}}
+        config={"configurable":{"thread_id":str(uuid.uuid4()),"patient_id":args.patient}}
         try:
             state=graph.invoke({"question":question,"patient_id":args.patient},config)
             while state.get("__interrupt__"):

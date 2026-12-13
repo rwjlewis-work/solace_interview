@@ -20,11 +20,16 @@ The `NH-####` patient ID is the pseudonymous record key that the assistant uses 
 
 ## Must be masked before reaching the model or the trace
 
-If a user pastes any of the following into a question, mask it before the question reaches the model, any tool, or the LangSmith trace:
+Mask the following in the user question, in retrieved chart passages, and in structured-record
+payloads, before they reach the model, a tool result, or the LangSmith trace:
 - Patient names, e.g. "Mr. Ingersoll" or "Marian Hale" → `[NAME]`
 - Medical-record-number-like numbers other than `NH-####`, e.g. "MRN 00482913" → `[MRN]`
 - Dates of birth, e.g. "DOB 11/02/1948" → `[DOB]`
 - Phone numbers and email addresses → `[PHONE]` / `[EMAIL]`
+
+Citation keys stay unmasked so the model can still cite sources: `NH-####`, `doc_id`, section
+anchors, and FHIR resource ids (the `[source: doc_id#section]` / `[source: fhir/<id>.json#<rid>]`
+prefixes). Passage and JSON bodies are masked separately from those prefixes.
 
 ## Answers
 

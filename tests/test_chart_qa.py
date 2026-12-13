@@ -27,10 +27,12 @@ from chart_qa_graph import (
     ChartAnswer,
     Citation,
     Intent,
+    _rag_answer_traced,
     build_rag_graph,
     build_workflow,
     file_safety_event,
     mask_phi,
+    rag_answer,
     with_entry_masking,
 )
 
@@ -65,7 +67,7 @@ class StubAgent:
         self.answer = answer
         self.context = None
 
-    def invoke(self, payload, context=None):
+    def invoke(self, payload, context=None, **kwargs):
         self.context = context
         return {"messages": [AIMessage(content="stub")], "structured_response": self.answer}
 
@@ -220,6 +222,51 @@ class SafetyEventWorkflowTests(unittest.TestCase):
         })
         self.assertIn("Filed synthetic", receipt)
         self.assertEqual(1, len(SAFETY_EVENT_LOG))
+
+
+class RagAnswerTraceTests(unittest.TestCase):
+    def test_public_rag_answer_is_not_the_traced_wrapper(self):
+        from langsmith.run_helpers import is_traceable_function
+
+        self.assertFalse(is_traceable_function(rag_answer))
+        self.assertTrue(is_traceable_function(_rag_answer_traced))
+
+    def test_trace_inputs_do_not_contain_original_identifiers(self):
+        from langsmith import tracing_context
+
+        captured: list[dict] = []
+
+        class _CaptureClient:
+            otel_exporter = None
+
+            def create_run(self, *args, **kwargs):
+                captured.append(kwargs)
+
+            def update_run(self, *args, **kwargs):
+                return None
+
+        stub_answer = ChartAnswer(
+            disposition="answered",
+            answer="masked-path",
+            citations=[],
+            safety_event=False,
+        )
+        with patch("chart_qa_graph.rag_retrieve", return_value=[]):
+            with patch("chart_qa_graph.rag_generate", return_value=stub_answer):
+                with tracing_context(enabled=True, client=_CaptureClient()):
+                    rag_answer(PHI_QUESTION, "NH-1042", model=object())
+
+        self.assertTrue(captured)
+        rag_runs = [run for run in captured if run.get("name") == "chart_qa_rag"]
+        self.assertTrue(rag_runs)
+        inputs = rag_runs[0]["inputs"]
+        question = inputs["question"]
+        self.assertNotIn("Ingersoll", question)
+        self.assertNotIn("11/02/1948", question)
+        self.assertNotIn("Ingersoll", str(inputs))
+        self.assertIn("[NAME]", question)
+        self.assertIn("[DOB]", question)
+        self.assertIn("NH-1042", question)
 
 
 class RetrievalAfterSourceUpdateTests(unittest.TestCase):

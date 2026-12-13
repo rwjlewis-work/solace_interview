@@ -33,6 +33,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from utils.corpus import CHARTS_DIR, EXCLUDED_FROM_RETRIEVAL, ROOT, ChartDoc, load_documents, slugify
 from utils.models import embeddings_id, get_embeddings, get_model
+from utils.phi import mask_documents, mask_text
 
 CHROMA_DIR = ROOT / ".chroma"
 
@@ -327,12 +328,17 @@ def retrieve(question: str, patient_id: str | None, config: RetrievalConfig = BA
         top = [doc for doc, _ in ranked[: config.k + 2]]
     if config.date_aware:
         top.sort(key=lambda d: d.metadata.get("date", ""), reverse=True)
-    return top
+    return mask_documents(top)
 
 
 def format_docs(docs: list[Document], config: RetrievalConfig = BASELINE) -> str:
     """Render retrieved chunks for the model. Each one gets a citation key: `[doc_id#section]`.
-    The date-aware fix also shows each source's date, newest first."""
+    The date-aware fix also shows each source's date, newest first.
+
+    Citation keys come from Document metadata (unmasked). Passage text is masked with the
+    shared demonstration-level policy before it is concatenated, so names in chart headers
+    do not reach the model or a trace.
+    """
     if not docs:
         return "No matching passages found in this patient's record."
     blocks = []
@@ -341,7 +347,8 @@ def format_docs(docs: list[Document], config: RetrievalConfig = BASELINE) -> str
         cite = f"[source: {m['doc_id']}#{m['section']}]"
         if config.date_aware:
             cite += f" (date: {m['date']}, {m['doc_type']}, {m['department']})"
-        blocks.append(f"{cite}\n{d.page_content}")
+        content, _ = mask_text(d.page_content)
+        blocks.append(f"{cite}\n{content}")
     return "\n\n---\n\n".join(blocks)
 
 

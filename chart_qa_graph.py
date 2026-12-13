@@ -20,12 +20,14 @@ from __future__ import annotations
 import itertools
 import json
 import operator
+import os
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from langchain.agents import create_agent
 from langchain.tools import ToolRuntime, tool
 from langchain_core.documents import Document
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from langsmith import traceable
@@ -70,9 +72,16 @@ class ChartAnswer(BaseModel):
 
 @dataclass
 class ChartContext:
-    """Per-request context. In the app, `patient_id` is the chart the clinician has open."""
+    """Host-injected session chart. Fill this from authenticated identity and authorization in
+    a multi-user deployment. This object is not itself an authenticator."""
 
     patient_id: str | None = None
+
+
+def _clean_patient_id(value: object) -> str | None:
+    if isinstance(value, str):
+        return value.strip() or None
+    return None
 
 
 def _context_patient(runtime: ToolRuntime | None) -> str | None:
@@ -80,12 +89,60 @@ def _context_patient(runtime: ToolRuntime | None) -> str | None:
     if ctx is None:
         return None
     if isinstance(ctx, dict):
-        value = ctx.get("patient_id")
-    else:
-        value = getattr(ctx, "patient_id", None)
-    if isinstance(value, str):
-        value = value.strip() or None
-    return value
+        return _clean_patient_id(ctx.get("patient_id"))
+    return _clean_patient_id(getattr(ctx, "patient_id", None))
+
+
+def allow_graph_patient_input() -> bool:
+    """Whether graph/state `patient_id` may stand in when the host did not inject a session.
+
+    Default on for the local demo (notebooks, Studio, `run_local`). That stand-in is still
+    caller-supplied and is not authentication. Set `LABS_TRUST_GRAPH_PATIENT_INPUT=0` in a
+    multi-user host and pass `patient_id` via invoke `context` or `configurable` after authz.
+    """
+    raw = (os.getenv("LABS_TRUST_GRAPH_PATIENT_INPUT") or "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def host_patient_id(*, runtime: ToolRuntime | None = None, config: RunnableConfig | dict | None = None) -> str | None:
+    """Patient ID from the host process: tool runtime context or LangGraph configurable.
+
+    This is the slot a multi-user deployment must populate from authenticated identity and
+    chart authorization. Reading it does not authenticate or authorize anyone.
+    """
+    pid = _context_patient(runtime)
+    if pid:
+        return pid
+    if not isinstance(config, dict):
+        return None
+    configurable = config.get("configurable")
+    if isinstance(configurable, dict):
+        pid = _clean_patient_id(configurable.get("patient_id"))
+        if pid:
+            return pid
+    ctx = config.get("context")
+    if isinstance(ctx, dict):
+        return _clean_patient_id(ctx.get("patient_id"))
+    return _clean_patient_id(getattr(ctx, "patient_id", None)) if ctx is not None else None
+
+
+def resolve_session_patient(
+    *,
+    runtime: ToolRuntime | None = None,
+    config: RunnableConfig | dict | None = None,
+    graph_patient_id: str | None = None,
+) -> str | None:
+    """Session chart for retrieval. Host identity wins; graph input is never a privilege.
+
+    Order: host runtime/config, then (local demo only) graph `patient_id`. Tool arguments are
+    applied later by `_scoped_patient_id` and cannot override a bound session.
+    """
+    host = host_patient_id(runtime=runtime, config=config)
+    if host:
+        return host
+    if allow_graph_patient_input():
+        return _clean_patient_id(graph_patient_id)
+    return None
 
 
 def _scoped_patient_id(
@@ -96,18 +153,18 @@ def _scoped_patient_id(
 ) -> tuple[str | None, str | None]:
     """Resolve the chart a tool may query. When binding is on, only the session ID is allowed.
 
-    Fail closed: if `bind_patient` is True and a tool runtime is present without an authenticated
-    patient ID, do not fall back to the model-supplied `patient_id`.
+    This is a model-override safeguard, not authentication: it does not prove the session ID
+    belongs to a logged-in user. Fail closed if binding is on, a tool runtime is present, and
+    the host did not inject a session patient ID.
     """
     bound = _context_patient(runtime)
-    if isinstance(patient_id, str):
-        patient_id = patient_id.strip() or None
+    patient_id = _clean_patient_id(patient_id)
     if bind_patient:
         if bound:
             return bound, None
         if runtime is not None:
             return None, (
-                "Patient binding is enabled but no authenticated session patient ID is present. "
+                "Patient binding is enabled but no host session patient ID is present. "
                 "Refusing to query another chart."
             )
         if not patient_id:
@@ -188,7 +245,11 @@ def lookup_structured_record(
         rows = [r for r in rows if needle in json.dumps(r).lower()]
     if not rows:
         return f"No {resource_type} entries for {pid}" + (f" matching {contains!r}." if contains else ".")
-    return "\n".join(f"[source: fhir/{pid}.json#{r.get('id')}] {json.dumps(r)}" for r in rows)
+    from utils.phi import mask_cited_payload
+
+    return "\n".join(
+        mask_cited_payload(f"[source: fhir/{pid}.json#{r.get('id')}]", json.dumps(r)) for r in rows
+    )
 
 
 # Process-local demo log only. Entries disappear when this Python process exits.
@@ -219,7 +280,7 @@ def file_safety_event(patient_id: str, event_type: str, summary: str, source_doc
 
 
 # --------------------------------------------------------------------------------------------------
-# Lab 1 · RAG: retrieve → generate (no agent; retrieval always runs exactly once, with the raw question)
+# Lab 1 · RAG: retrieve → generate (no agent; retrieval always runs exactly once)
 # --------------------------------------------------------------------------------------------------
 
 def rag_retrieve(question: str, patient_id: str | None, config: RetrievalConfig = RAG_CONFIG) -> list[Document]:
@@ -245,14 +306,35 @@ def rag_generate(question: str, patient_id: str | None, docs: list[Document], *,
 
 
 @traceable(name="chart_qa_rag", run_type="chain")
-def rag_answer(question: str, patient_id: str | None, *, model=None, config: RetrievalConfig = RAG_CONFIG) -> dict:
-    """The whole Lab 1 pipeline. Returns {"answer": ChartAnswer, "contexts": [passage, ...]}."""
+def _rag_answer_traced(
+    question: str,
+    patient_id: str | None,
+    *,
+    model=None,
+    retrieval_config: RetrievalConfig = RAG_CONFIG,
+) -> dict:
+    """Traced retrieve → generate. `question` must already be masked; this is what LangSmith records.
+
+    The retrieval settings are `retrieval_config` so LangSmith does not treat them as a
+    LangChain `RunnableConfig` (`config=`).
+    """
+    from utils.phi import mask_documents
+
+    docs = mask_documents(rag_retrieve(question, patient_id, retrieval_config))
+    answer = rag_generate(question, patient_id, docs, model=model, config=retrieval_config)
+    return {"answer": answer, "contexts": [d.page_content for d in docs]}
+
+
+def rag_answer(question: str, patient_id: str | None, *, model=None, config: RetrievalConfig = RAG_CONFIG, **kwargs) -> dict:
+    """The whole Lab 1 pipeline. Masks identifiers, then runs the traced steps.
+
+    LangSmith sees only the masked question. Returns {"answer": ChartAnswer, "contexts": [...]}.
+    `**kwargs` forwards `langsmith_extra` from `run_traced`.
+    """
     from utils.phi import mask_text
 
     question, _ = mask_text(question)
-    docs = rag_retrieve(question, patient_id, config)
-    answer = rag_generate(question, patient_id, docs, model=model, config=config)
-    return {"answer": answer, "contexts": [d.page_content for d in docs]}
+    return _rag_answer_traced(question, patient_id, model=model, retrieval_config=config, **kwargs)
 
 
 class RagState(TypedDict, total=False):
@@ -289,14 +371,17 @@ def with_entry_masking(graph, *, name: str | None = None):
 def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
     """The same two steps as a two-node LangGraph graph, so Studio can show them (Lab 3 explains graphs)."""
     model = model or get_model()
+    rag_config = config
 
-    def retrieve_node(state: RagState) -> dict:
-        docs = rag_retrieve(state["question"], state.get("patient_id"), config)
-        return {"contexts": [format_docs([d], config) for d in docs]}
+    def retrieve_node(state: RagState, config: RunnableConfig) -> dict:
+        pid = resolve_session_patient(config=config, graph_patient_id=state.get("patient_id"))
+        docs = rag_retrieve(state["question"], pid, rag_config)
+        return {"contexts": [format_docs([d], rag_config) for d in docs]}
 
-    def generate_node(state: RagState) -> dict:
+    def generate_node(state: RagState, config: RunnableConfig) -> dict:
+        pid = resolve_session_patient(config=config, graph_patient_id=state.get("patient_id"))
         context = "\n\n---\n\n".join(state.get("contexts", []))
-        msgs = rag_messages(state["question"], state.get("patient_id"), context, config)
+        msgs = rag_messages(state["question"], pid, context, rag_config)
         return {"answer": model.with_structured_output(ChartAnswer).invoke(msgs).model_dump()}
 
     g = StateGraph(RagState)
@@ -397,7 +482,7 @@ EMERGENCY_TEXT = ("This assistant summarizes chart records and is not for emerge
 
 class ChartState(TypedDict, total=False):
     question: str                            # the clinician's request (masked in place by mask_phi)
-    patient_id: str | None                   # the chart that is open
+    patient_id: str | None                   # caller-supplied chart selector; not proof of identity
     masked: list[str]                        # identifier kinds removed from the question
     intent: str                              # chart_question | clinical_decision | emergency
     answer: dict                             # ChartAnswer as a dict
@@ -410,7 +495,7 @@ class ChartState(TypedDict, total=False):
 
 class WorkflowInput(TypedDict):
     question: str
-    patient_id: str | None
+    patient_id: str | None  # local-demo chart selector; not authentication or authorization
 
 
 def _declined(text: str) -> dict:
@@ -441,11 +526,15 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
     def emergency(state: ChartState) -> dict:
         return {"answer": _declined(EMERGENCY_TEXT), "path": ["emergency"]}
 
-    def answer(state: ChartState) -> dict:
+    def answer(state: ChartState, config: RunnableConfig) -> dict:
         from langchain_core.messages import convert_to_openai_messages
 
-        result = agent.invoke({"messages": [{"role": "user", "content": state["question"]}]},
-                              context={"patient_id": state.get("patient_id")})
+        pid = resolve_session_patient(config=config, graph_patient_id=state.get("patient_id"))
+        result = agent.invoke(
+            {"messages": [{"role": "user", "content": state["question"]}]},
+            context={"patient_id": pid} if pid else {},
+            config=config,
+        )
         return {
             "answer": answer_from_result(result),
             "tool_calls": agent_tool_calls(result["messages"]),
@@ -607,15 +696,34 @@ def build_deep_agent(config: RetrievalConfig = IMPROVED_V2, *, model=None, check
 # builders (CI tests) does not construct an Ollama client or compile deepagents.
 _STUDIO_GRAPHS: dict[str, object] = {}
 _STUDIO_GRAPH_NAMES = ("rag_graph", "agent_graph", "workflow_graph", "deep_graph")
+STUDIO_GRAPH_EXPORTS = {
+    "chart_qa_rag": "rag_graph",
+    "chart_qa_agent": "agent_graph",
+    "chart_qa_workflow": "workflow_graph",
+    "chart_qa_deep_agent": "deep_graph",
+}
+
+
+def compile_studio_graphs(*, model=None, agent=None, checkpointer=None) -> dict[str, object]:
+    """Compile the four `langgraph.json` graphs with the same wiring Studio uses.
+
+    Pass a stub `model` in CI. Omit it to use `get_model()` (Ollama) for a local live smoke.
+    """
+    inner = agent or build_agent(model=model)
+    return {
+        "rag_graph": build_rag_graph(model=model),
+        "agent_graph": with_entry_masking(inner, name="chart_qa_agent"),
+        "workflow_graph": build_workflow(agent=inner, model=model, checkpointer=checkpointer),
+        "deep_graph": with_entry_masking(
+            build_deep_agent(IMPROVED_V2, model=model, checkpointer=checkpointer),
+            name="chart_qa_deep_agent",
+        ),
+    }
 
 
 def _studio_graphs() -> dict[str, object]:
     if not _STUDIO_GRAPHS:
-        inner = build_agent()
-        _STUDIO_GRAPHS["rag_graph"] = build_rag_graph()
-        _STUDIO_GRAPHS["agent_graph"] = with_entry_masking(inner, name="chart_qa_agent")
-        _STUDIO_GRAPHS["workflow_graph"] = build_workflow(agent=inner)
-        _STUDIO_GRAPHS["deep_graph"] = with_entry_masking(build_deep_agent(IMPROVED_V2), name="chart_qa_deep_agent")
+        _STUDIO_GRAPHS.update(compile_studio_graphs())
     return _STUDIO_GRAPHS
 
 

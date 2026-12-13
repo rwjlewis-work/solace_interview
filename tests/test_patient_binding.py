@@ -1,8 +1,15 @@
+import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from chart_qa_graph import _scoped_patient_id, lookup_structured_record, make_search_tool
+from chart_qa_graph import (
+    _scoped_patient_id,
+    host_patient_id,
+    lookup_structured_record,
+    make_search_tool,
+    resolve_session_patient,
+)
 from utils.retrieval import IMPROVED_V1
 
 
@@ -20,7 +27,7 @@ class ScopedPatientIdTests(unittest.TestCase):
     def test_bind_fails_closed_when_session_id_absent(self):
         pid, err = _scoped_patient_id(_runtime(None), "NH-1028", bind_patient=True)
         self.assertIsNone(pid)
-        self.assertIn("no authenticated session patient ID", err)
+        self.assertIn("no host session patient ID", err)
         self.assertIn("Refusing", err)
 
     def test_bind_fails_closed_on_blank_session_id(self):
@@ -70,6 +77,77 @@ class ToolBindingTests(unittest.TestCase):
         self.assertIn("No MedicationStatement entries for NH-1028", out)
         self.assertNotIn("fhir/NH-1042", out)
         self.assertNotIn("[source:", out)
+
+
+class SessionIdentityTests(unittest.TestCase):
+    def test_host_runtime_wins_over_graph_input(self):
+        pid = resolve_session_patient(runtime=_runtime("NH-1042"), graph_patient_id="NH-1028")
+        self.assertEqual("NH-1042", pid)
+
+    def test_host_configurable_wins_over_graph_input(self):
+        pid = resolve_session_patient(
+            config={"configurable": {"patient_id": "NH-1042"}},
+            graph_patient_id="NH-1028",
+        )
+        self.assertEqual("NH-1042", pid)
+
+    def test_graph_input_is_demo_standin_when_allowed(self):
+        with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "1"}):
+            self.assertEqual("NH-1042", resolve_session_patient(graph_patient_id="NH-1042"))
+
+    def test_graph_input_is_not_identity_when_host_slot_required(self):
+        with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "0"}):
+            self.assertIsNone(resolve_session_patient(graph_patient_id="NH-1042"))
+            self.assertEqual(
+                "NH-1042",
+                resolve_session_patient(
+                    config={"configurable": {"patient_id": "NH-1042"}},
+                    graph_patient_id="NH-1028",
+                ),
+            )
+
+    def test_host_patient_id_ignores_graph_input(self):
+        self.assertIsNone(host_patient_id(config={"configurable": {"thread_id": "t"}}))
+        self.assertEqual("NH-1042", host_patient_id(config={"configurable": {"patient_id": "NH-1042"}}))
+
+
+class WorkflowSessionTests(unittest.TestCase):
+    def test_workflow_binds_host_config_not_graph_input(self):
+        from langchain_core.messages import AIMessage
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        from chart_qa_graph import ChartAnswer, Intent, build_workflow
+
+        seen: dict = {}
+
+        class StubModel:
+            def with_structured_output(self, schema):
+                class Router:
+                    def invoke(self, msgs):
+                        return Intent(intent="chart_question", reason="stub")
+
+                return Router()
+
+        class StubAgent:
+            def invoke(self, payload, context=None, config=None):
+                seen["context"] = context
+                return {
+                    "messages": [AIMessage(content="stub")],
+                    "structured_response": ChartAnswer(
+                        disposition="answered",
+                        answer="ok",
+                        citations=[],
+                        safety_event=False,
+                    ),
+                }
+
+        with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "0"}):
+            graph = build_workflow(agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver())
+            graph.invoke(
+                {"question": "current anticoagulant?", "patient_id": "NH-1028"},
+                {"configurable": {"thread_id": "host-slot", "patient_id": "NH-1042"}},
+            )
+        self.assertEqual({"patient_id": "NH-1042"}, seen["context"])
 
 
 if __name__ == "__main__":

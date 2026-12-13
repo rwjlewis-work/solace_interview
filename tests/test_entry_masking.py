@@ -1,6 +1,11 @@
+import json
 import unittest
+from unittest.mock import patch
 
-from utils.phi import mask_entry_state, mask_text
+from langchain_core.documents import Document
+
+from utils.phi import mask_cited_payload, mask_documents, mask_entry_state, mask_text
+from utils.retrieval import BASELINE, format_docs, retrieve
 
 
 class EntryMaskingTests(unittest.TestCase):
@@ -30,6 +35,77 @@ class EntryMaskingTests(unittest.TestCase):
         masked, kinds = mask_text("DOB 11/02/1948")
         self.assertEqual(masked, mask_entry_state({"question": "DOB 11/02/1948"})["question"])
         self.assertIn("dob", kinds)
+
+
+class RetrievedPassageMaskingTests(unittest.TestCase):
+    def _note(self, body: str) -> Document:
+        return Document(
+            page_content=body,
+            metadata={
+                "doc_id": "NH-1042-01-medication-list",
+                "patient_id": "NH-1042",
+                "section": "header",
+                "chunk": 0,
+                "date": "2025-01-10",
+                "doc_type": "medication_list",
+                "department": "pharmacy",
+            },
+        )
+
+    def test_mask_documents_masks_body_and_keeps_citation_metadata(self):
+        docs = mask_documents([self._note("# Reconciled Medication List — Walter Ingersoll (NH-1042)")])
+        self.assertNotIn("Ingersoll", docs[0].page_content)
+        self.assertIn("[NAME]", docs[0].page_content)
+        self.assertIn("NH-1042", docs[0].page_content)
+        self.assertEqual("NH-1042-01-medication-list", docs[0].metadata["doc_id"])
+        self.assertEqual("header", docs[0].metadata["section"])
+
+    def test_format_docs_cites_unmasked_ids_and_masks_passage_text(self):
+        text = format_docs([self._note("# Reconciled Medication List — Walter Ingersoll (NH-1042)\nThrombelix")], BASELINE)
+        self.assertIn("[source: NH-1042-01-medication-list#header]", text)
+        self.assertIn("Thrombelix", text)
+        self.assertIn("[NAME]", text)
+        self.assertNotIn("Ingersoll", text)
+
+    def test_retrieve_masks_passages_before_return(self):
+        raw = self._note("Walter Ingersoll started Thrombelix")
+        with patch("utils.retrieval.build_vectorstore", return_value=object()):
+            with patch("utils.retrieval._search", return_value=[(raw, 0.9)]):
+                docs = retrieve("anticoagulant", "NH-1042", BASELINE)
+        self.assertEqual("NH-1042-01-medication-list", docs[0].metadata["doc_id"])
+        self.assertNotIn("Ingersoll", docs[0].page_content)
+        self.assertIn("[NAME]", docs[0].page_content)
+        self.assertIn("Thrombelix", docs[0].page_content)
+
+
+class StructuredRecordMaskingTests(unittest.TestCase):
+    def test_citation_prefix_is_preserved_while_payload_names_are_masked(self):
+        cite = "[source: fhir/NH-1042.json#ms-2]"
+        body = json.dumps({"id": "ms-2", "patient": "Walter Ingersoll", "medication": "Thrombelix"})
+        out = mask_cited_payload(cite, body)
+        self.assertTrue(out.startswith(cite))
+        self.assertIn("ms-2", out)
+        self.assertIn("Thrombelix", out)
+        self.assertIn("NH-1042", out)
+        self.assertNotIn("Ingersoll", out)
+        self.assertIn("[NAME]", out)
+
+    def test_lookup_masks_names_in_structured_payload(self):
+        from chart_qa_graph import lookup_structured_record
+
+        row = {
+            "id": "ms-2",
+            "status": "active",
+            "patient": "Walter Ingersoll",
+            "medication": {"display": "Thrombelix"},
+        }
+        with patch("chart_qa_graph.load_fhir", return_value={"MedicationStatement": [row]}):
+            out = lookup_structured_record.func(
+                "NH-1042", "MedicationStatement", contains="Thrombelix", runtime=None
+            )
+        self.assertIn("[source: fhir/NH-1042.json#ms-2]", out)
+        self.assertIn("Thrombelix", out)
+        self.assertNotIn("Ingersoll", out)
 
 
 if __name__ == "__main__":

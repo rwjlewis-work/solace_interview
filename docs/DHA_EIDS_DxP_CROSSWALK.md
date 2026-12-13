@@ -47,6 +47,7 @@ See docs/DEMO_EVIDENCE.md for the test inventory and two-process demonstration, 
 ## Boundaries and dependencies
 - All partner and patient identifiers and payloads are synthetic.
 - Chart-workflow identifier masking (`utils/phi.py`) is demonstration-level regex and roster matching. It is not HIPAA-compliant de-identification and not a production privacy control.
+- Patient binding is a tool-level safeguard against model-supplied chart IDs. It is not authentication, access control, or evidence that the operator is authorized to open a chart. Multi-user use requires server-side identity and authorization to populate the session patient ID.
 - `file_safety_event` is an in-memory demo log. Events disappear when the process exits. Human approval does not create durable incident history or an enterprise audit trail. Production use requires an authenticated incident-management or clinical safety-reporting system with audit history and access controls.
 - Policy documents in policy_docs/ are fictional demonstration material, not DHA directives or Government-approved policy.
 - The validator is a narrow example contract, not a full FHIR validator or substitute for partner ICDs, API specifications, FHIR profiles, terminology rules, or Government-approved mappings.

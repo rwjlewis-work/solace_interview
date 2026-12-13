@@ -8,10 +8,11 @@
 | Human approval / rejection | LangGraph pauses at a human interrupt and resumes with the explicit reviewer decision. |
 | Validation cannot be overridden | An approval decision does not accept a payload with validation failures. |
 | Process restart | A test closes the first SQLite checkpointer, opens a new checkpointer and graph instance against the same database, and resumes the pending thread. |
-| Patient-context enforcement | Session patient ID wins over a tool argument; missing session ID fails closed; structured lookup does not return another patient's medications. |
+| Patient-context enforcement | Session patient ID wins over a tool argument; missing host session ID fails closed; structured lookup does not return another patient's medications. Host `configurable.patient_id` wins over graph input; with `LABS_TRUST_GRAPH_PATIENT_INPUT=0`, graph input alone is not a session identity. |
 | Entry masking on exposed graphs | `langgraph.json` registers four chart graphs; RAG and workflow start at `mask_phi`; the agent/deep wrapper masks identifiers before the inner graph runs. |
 | Retrieval after source updates | Chart-index identity includes a fingerprint of retrievable files; content edits change the fingerprint even when file count is unchanged; `rebuild=True` bypasses the in-process cache. |
 | Safety-event approval / rejection | Stubbed chart workflow pauses before filing; approve appends one in-memory event; reject leaves the log empty. Filing is process-local, not a durable incident system. |
+| Studio graph smoke | `compile_studio_graphs` builds all four `langgraph.json` exports with a stub chat model; each starts at `mask_phi`; the workflow refuse path and agent wrapper invoke. A live test loads the real Ollama/deep-agent exports when those dependencies are present. |
 
 ## Evaluation method
 The test suite is deterministic and assertion-based; it does not use an LLM judge and does not require Ollama or Chroma. Chart-Q&A graph tests compile with stub models/agents. A passing run is evidence only for these tests in that environment. It does not establish semantic retrieval quality at scale, FHIR conformance, clinical correctness, security effectiveness, operational performance, or production readiness.
@@ -34,6 +35,7 @@ The default database is .local\partner_onboarding_checkpoints.sqlite3. It is loc
 ## What the evidence does not establish
 - The policy corpus is a small fictional Markdown corpus. Retrieval is deterministic lexical ranking, not vector/semantic retrieval, and policy text is not an authoritative DHA source.
 - Identifier masking in the chart workflow is demonstration-level regex and roster matching. It is not HIPAA-compliant de-identification and not a production privacy control.
+- Patient binding is not login, SSO, or chart authorization. Tests show the model cannot override a host session ID. They do not show that the caller is an authenticated user who is allowed to open that chart. Production must derive the session patient from server-side identity and authorization.
 - Safety-event filing writes to an in-memory collection. It does not demonstrate durable incident history, reporting-system integration, or an enterprise audit trail. Production requires an authenticated incident-management or clinical safety-reporting system with audit history and access controls.
 - The checkpoint test proves recovery across two checkpointer/graph instances in one test process; the CLI procedure demonstrates the corresponding separate-process use. Do not claim multi-user concurrency, distributed persistence, high availability, or production database characteristics.
 - The comparison in docs/INTEGRATION_SEAM_COMPARISON.md is a qualitative architecture comparison, not a benchmark or measured LOC study.

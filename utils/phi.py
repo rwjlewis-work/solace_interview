@@ -8,7 +8,10 @@ formatting, contextual identifiers, and other identifying details can escape det
 Policy (`data/policies/phi_handling_policy.md`):
 - `NH-####` is the allowed synthetic record key and is NOT masked.
 - Names, other MRN-like numbers, dates of birth, phone numbers and emails ARE masked when
-  the patterns match, before the text is sent to the model, a tool, or a trace.
+  the patterns match, before the text is sent to the model, a tool, or a trace — including
+  retrieved chart passages and structured-record JSON. Citation keys (`doc_id`, `section`,
+  `NH-####`, FHIR resource ids) stay in metadata / a separate prefix so masking does not
+  break citations.
 
 Each `detect_*` function has the `PIIMiddleware` detector signature: `str -> list[PIIMatch]`, so the same
 code powers both `mask_text()` (used at the app entry point, before tracing) and the agent middleware.
@@ -105,6 +108,7 @@ def mask_text(text: str) -> tuple[str, list[str]]:
     """Replace matched identifiers with `[NAME]`, `[MRN]`, `[DOB]`, `[PHONE]`, `[EMAIL]`.
 
     Demonstration-level only: unmatched identifiers are left in place. Returns (masked, types).
+    Shared by questions, retrieved passages, structured-record bodies, and traces.
     """
     matches = find_identifiers(text)
     out, last = [], 0
@@ -158,6 +162,29 @@ def mask_entry_state(state: Mapping[str, Any]) -> dict[str, Any]:
     if "question" in updates:
         updates["masked"] = sorted(set(kinds))
     return updates
+
+
+def mask_documents(docs: list) -> list:
+    """Mask `page_content` on retrieved Documents. Citation metadata is copied unchanged.
+
+    `doc_id`, `patient_id`, `section`, `chunk`, `date`, and `doc_type` stay on the Document so
+    `format_docs` can emit `[source: doc_id#section]` after the body is masked.
+    """
+    from langchain_core.documents import Document
+
+    out = []
+    for doc in docs:
+        masked, _ = mask_text(doc.page_content)
+        out.append(Document(page_content=masked, metadata=dict(doc.metadata)))
+    return out
+
+
+def mask_cited_payload(citation: str, body: str) -> str:
+    """Keep a citation prefix verbatim and mask identifiers only in the payload body."""
+    masked, _ = mask_text(body)
+    if not citation:
+        return masked
+    return f"{citation} {masked}"
 
 
 def pii_middleware(**kwargs) -> list:

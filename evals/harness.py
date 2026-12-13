@@ -68,7 +68,7 @@ def make_workflow_target(model=None, *, review: str = "approve"):
     graph = build_workflow(model=model, checkpointer=InMemorySaver())
 
     def workflow(inputs: dict) -> dict:
-        cfg = {"configurable": {"thread_id": str(uuid.uuid4())}}
+        cfg = {"configurable": {"thread_id": str(uuid.uuid4()), "patient_id": inputs["patient_id"]}}
         state = graph.invoke({"question": inputs["question"], "patient_id": inputs["patient_id"]}, cfg)
         while state.get("__interrupt__"):
             state = graph.invoke(Command(resume={"type": review, "message": "auto-review during evaluation"}), cfg)
