@@ -4,7 +4,9 @@ cd /d "%~dp0"
 where uv >nul 2>nul
 if errorlevel 1 (echo Install uv from https://docs.astral.sh/uv/getting-started/installation/ & exit /b 1)
 if not exist ".env" copy ".env.example" ".env" >nul
-echo Installing pinned Python 3.11 dependencies...
+echo Resolving pinned Python 3.11 dependencies and refreshing uv.lock...
+uv lock
+if errorlevel 1 exit /b 1
 uv sync
 if errorlevel 1 exit /b 1
 where ollama >nul 2>nul
