@@ -16,7 +16,7 @@ This repository is a local, synthetic-data demonstration of selected intelligent
 ## Technical responsibility boundaries
 - LangChain connects an LLM with retrieval, tools, APIs, structured outputs, and data sources. It is not an event broker or complete integration platform.
 - LangGraph provides stateful workflow orchestration, routing, checkpoints, interrupts, and human approval. The onboarding graph coordinates deterministic validation, local policy retrieval, reviewer decision, and final disposition.
-- The local policy retriever is a small deterministic lexical ranker over Markdown sections. It returns source filenames, section anchors, passages, and stable citation IDs. It is not semantic/vector retrieval and does not call an LLM.
+- The local policy retriever implements LangChain's `BaseRetriever` / `Document` interface over a small deterministic lexical ranker and local Markdown sections. It returns source filenames, section anchors, passages, and stable citation IDs. It is not semantic/vector retrieval and does not call an LLM.
 - The SQLite checkpointer persists graph state across process restarts for this lightweight local demo. It is not a distributed or HA persistence tier.
 - Deterministic validation performs the demo contract checks. The LLM is not asked to validate or repair payloads, perform authoritative mappings, or accept transactions.
 - FHIR / HL7 / OMOP services remain separate deterministic interoperability capabilities. FHIR-style JSON is not proof of FHIR R4 conformance.
