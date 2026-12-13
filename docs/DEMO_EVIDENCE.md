@@ -14,7 +14,7 @@
 | Human rejection | test_rejection_is_recorded checks rejection as final disposition. |
 
 ## Evaluation method
-Evaluation is deterministic and assertion-based, not an LLM-judge score. The suite contains nine tests across validation, policy retrieval, and graph review behavior. A passing run means the demo contract and expected state transitions passed in that environment. It does not establish FHIR conformance, clinical correctness, security effectiveness, operational performance, or production readiness.
+Evaluation is deterministic and assertion-based, not an LLM-judge score. The suite contains ten tests across validation, policy retrieval, and graph review behavior. A passing run means the demo contract and expected state transitions passed in that environment. It does not establish FHIR conformance, clinical correctness, security effectiveness, operational performance, or production readiness.
 
 Run locally and capture the actual result:
     .venv\Scripts\python.exe -m unittest discover -s tests -v
