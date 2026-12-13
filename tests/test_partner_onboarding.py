@@ -58,7 +58,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_retrieval_is_ranked_by_query_terms(self):
         matches = retrieve_policies([{"code": "RESOURCE_TYPE_UNSUPPORTED", "field": "resource_type", "message": "unsupported resource type"}])
-        self.assertEqual("partner_submission_requirements.md", matches[0]["source"])
+        self.assertEqual("data_quality_exception_handling.md", matches[0]["source"])
 
 
 class GraphTests(unittest.TestCase):
