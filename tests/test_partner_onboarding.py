@@ -1,7 +1,10 @@
 import json
 import tempfile
 import unittest
+import os
 from pathlib import Path
+
+os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
