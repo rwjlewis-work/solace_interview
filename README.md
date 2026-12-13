@@ -1,112 +1,112 @@
-# Northfield Health chart Q&A — local LangChain / LangGraph demo
+# DHA EIDS / DxP — local intelligent automation and partner onboarding demo
 
-> **Synthetic-data notice:** every patient, note, medication, dose, policy and the Northfield Health system are fictional teaching data. This is not a clinical tool. Never enter real patient information.
+> Synthetic-data notice: all partner identifiers, patient references, payloads, records, and demonstration policies are fictional. Never enter real patient information. This is not a clinical tool or production DxP component.
 
-A local chart assistant built with LangChain, LangGraph, Chroma and Ollama. It answers factual questions about one synthetic patient record with document/section citations. It refuses treatment recommendations, flags possible safety events for human review, and masks identifiers before model invocation.
+This repository adapts a LangChain/LangGraph clinical-policy assistant workshop into a local demonstration of selected DHA EIDS Data Exchange Platform (DxP) Focus Area 4 — Intelligent Automation and Partner Enablement patterns. It combines grounded clinical-policy Q&A with a synthetic partner onboarding and data-quality exception workflow.
+
+## Mission fit and scope
+The EIDS DxP AOI #02 describes sustaining mission-essential Data Exchange Services (DES) and Access Control Services Data Access Layer (ACS-DAL) while modernizing a partner-connected Military Health System data exchange environment toward scalable, cloud-native, API-driven, standards-based services.
+
+What this repository demonstrates: local LangChain retrieval/tool patterns; LangGraph stateful routing and human review; deterministic validation of a small synthetic partner payload contract; local cited-policy lookup; exception disposition; and automated tests.
+
+What it does not demonstrate: a complete DxP platform; 24x7 operations or high availability; SOAP modernization; API Gateway/OpenAPI deployment; HL7-to-FHIR conversion; FHIR R4 conformance; OMOP transformation; real-time event distribution; Solace; production partner provisioning; clinical decision support; DHA authorization or FedRAMP compliance.
+
+See docs/DHA_EIDS_DxP_CROSSWALK.md and docs/DEMO_EVIDENCE.md.
+
+## Four-focus-area summary
+| AOI focus area | Repository fit |
+|---|---|
+| 1. High-Availability Operations and Security | Not demonstrated as an operational capability. |
+| 2. Cloud-Native and API-Driven Modernization | Partial conceptual alignment; no deployed API, SOAP adapter, or container platform. |
+| 3. Standards-Based, Real-Time Interoperability | Not demonstrated; sample contract is FHIR-style JSON, not FHIR R4 validation or HL7/OMOP exchange. |
+| 4. Intelligent Automation and Partner Enablement | Strongest prototype fit: retrieval, LangGraph orchestration, deterministic partner validation, exception handling, citations, and human approval. |
 
 ## Local-only runtime
-
-- LLM and embeddings run through Ollama on the Windows workstation.
-- Vector database is persistent local Chroma (.chroma/).
-- LangGraph executes in the local Python process; the interactive runner uses an in-memory checkpointer.
-- The terminal runner and existing Jupyter notebooks / local LangGraph Studio provide the interfaces.
-- No Solace, message broker, cloud model API, hosted embeddings, or cloud runtime is required.
-- LangSmith tracing and hosted experiment dashboards are disabled by default. Optional LangSmith notebook features require explicit configuration and transmit selected trace/evaluation data to that service; they are not required for the local demo.
+- LLM and embeddings use Ollama on the Windows workstation.
+- Vector retrieval uses local Chroma.
+- LangGraph workflows execute in the local Python process.
+- Partner validation and policy lookup are deterministic Python; no LLM call is made in the validation path.
+- No Solace, message broker, hosted model API, hosted embeddings, or cloud runtime is required.
+- LangSmith tracing is disabled by default. Optional notebook features that explicitly enable LangSmith may transmit selected trace/evaluation data; they are not required for this local demo.
 
 ## Windows 11 quick start
-
 Prerequisites: Windows 11 x64, Python 3.11, uv, and Ollama for Windows.
-
-Install uv: https://docs.astral.sh/uv/getting-started/installation/
-Install Ollama: https://ollama.com/download
-
-From CMD in the repository directory:
-
+Install uv and Ollama, then from CMD in the repository directory:
     setup_windows.bat
 
-This creates .env from .env.example, installs the pinned dependencies, and downloads the default local models. Start the Ollama application first if it is not already running.
-
-Verify:
-
+Start Ollama, then verify:
     .venv\Scripts\python.exe scripts\check_setup.py
 
-Run the interactive LangGraph workflow:
-
+Run existing clinical-policy/chart Q&A:
     run_local.bat
 
-Select another synthetic patient:
-
-    run_local.bat --patient NH-1017
-
-Type exit to quit. A possible safety event pauses the workflow and requires an explicit human approval before the local demo filing step.
-
-## Local models
-
-Defaults in .env.example:
-
-    OLLAMA_BASE_URL=http://localhost:11434
-    LABS_MODEL=ollama:qwen3.5:9b
-    LABS_EMBEDDINGS=ollama:qwen3-embedding:0.6b
-    LABS_JUDGE_MODEL=ollama:qwen3.5:9b
-    LANGSMITH_TRACING=false
-
-Pull manually if needed:
-
+Default local models:
     ollama pull qwen3.5:9b
     ollama pull qwen3-embedding:0.6b
 
-Model names may be changed to other locally installed Ollama models. The model factory accepts only ollama: specifications and rejects hosted providers.
+The model factory accepts only ollama: specifications and rejects hosted providers.
 
-## Optional local LangGraph Studio
+## Partner onboarding demonstration
+1. Load a synthetic partner submission from a local JSON fixture.
+2. Deterministically validate required fields, selected field types, supported demo resource types, subject reference, date format, and coded values.
+3. Retrieve relevant fictional local policy text with stable citation IDs.
+4. Pause at a LangGraph human interrupt and display findings plus cited policy.
+5. Record an explicit reviewer approval or rejection.
+6. Finalize the outcome. A reviewer cannot approve a payload that failed validation; it is returned for correction.
 
-From CMD:
+Run valid payload:
+    .venv\Scripts\python.exe scripts\run_partner_onboarding.py examples\partner_payload_valid.json
 
-    .venv\Scripts\langgraph.exe dev --host 127.0.0.1 --port 2024
+Run invalid payload:
+    .venv\Scripts\python.exe scripts\run_partner_onboarding.py examples\partner_payload_invalid.json
 
-Connect to http://127.0.0.1:2024. The server binds to loopback and is not exposed to the network.
+Run tests:
+    .venv\Scripts\python.exe -m unittest discover -s tests -v
 
-## Learning path
+Expected outcomes:
+- Valid payload + approve: APPROVED_FOR_DEMO_ONBOARDING
+- Invalid payload + approve: RETURNED_FOR_CORRECTION
+- Valid payload + reject: REJECTED_BY_REVIEWER
 
+The nine tests cover deterministic validation, exception codes, cited policy retrieval, LangGraph interrupt/resume, approval, rejection, and the non-bypassable validation rule. No test result is claimed until the suite is executed.
+
+## Architecture
+    Windows 11 workstation
+      Local Python process
+        Existing clinical-policy assistant
+          LangChain retrieval / tools
+          Local Chroma
+          Ollama chat + embedding models
+          LangGraph chart workflow and human review
+        New partner onboarding workflow
+          Synthetic JSON submission
+          Deterministic contract validator (no LLM)
+          Local policy retrieval with citation IDs
+          LangGraph interrupt / human approval
+          Local outcome record
+
+## Technical responsibility boundaries
+- LangChain connects LLMs with retrieval, tools, APIs, structured outputs, and data sources.
+- LangGraph coordinates stateful workflow nodes, routing, checkpoints, interrupts, and human approval.
+- Deterministic services perform validation and authoritative data transformations; generative AI is not placed in the clinical transaction critical path.
+- FHIR / HL7 / OMOP interoperability services, API Gateway / OpenAPI, and event distribution are separate platform capabilities and are not supplied here.
+- Solace is intentionally excluded; no event transport or broker capability is claimed.
+
+## Safety and limitations
+- Fictional records, identifiers, partner submissions, and policies only.
+- DEMO-* policy sources are illustrative local rules, not DHA directives or Government-approved policy.
+- The validator checks a small documented example contract. It is not a complete FHIR validator, FHIR R4 profile conformance test, HL7 converter, terminology service, or OMOP transformation.
+- Human approval is a demonstration control, not a DHA operational authorization process.
+- PHI masking in the existing chart workflow is a teaching safeguard, not a guarantee of de-identification.
+- This is not a production clinical system, complete DxP solution, or evidence of DHA/FedRAMP authorization.
+
+## Existing workshop labs
 | Lab | Capability |
 |---|---|
 | 00_setup_check | Local environment and model checks |
-| 01_build_rag | Patient-filtered retrieval, grounding and citations |
-| 02_agent | LangChain agent, chart-note search and structured record lookup |
-| 03_langgraph | PHI masking, intent routing, refusal, interrupt/resume and human review |
+| 01_build_rag | Patient-filtered retrieval, grounding, and citations |
+| 02_agent | LangChain agent, chart-note search, and structured lookup |
+| 03_langgraph | Masking, intent routing, refusal, interrupt/resume, and human review |
 | 04_evaluate | Answer and behavior evaluation |
 
-Completed workshop notebooks are in workshop_walkthrough/; take-home notebooks are in take_home_lab/. Notebook evaluation features that call LangSmith are optional and are not required by the local runner.
-
-## Architecture
-
-    Windows 11
-      Local Python process
-        LangGraph workflow
-          PHI masking and intent routing
-          LangChain agent
-            Local Chroma retrieval
-            Synthetic FHIR-style JSON lookup
-          Human-review interrupt
-        Ollama chat model (localhost)
-        Ollama embedding model (localhost)
-        Local synthetic Markdown / JSON corpus
-
-## Safety and scope
-
-- Fictional records only; no real PHI or clinical guidance.
-- Answers are grounded in retrieved chart passages and cite source document and section.
-- Treatment decisions are declined; emergencies are directed to the appropriate clinical response process.
-- Potential safety events require human approval before the demo filing step.
-- PHI masking is a teaching safeguard, not a guarantee of de-identification.
-- This is not a production clinical system, certified interoperability deployment, or DHA/FedRAMP compliance claim.
-
-## Troubleshooting
-
-| Symptom | Resolution |
-|---|---|
-| Ollama connection refused | Start Ollama; verify http://localhost:11434/api/tags |
-| Model not found | Run the two ollama pull commands above |
-| Chroma issue | Run uv sync; retrieval has an in-memory fallback |
-| Stale retrieval results | Stop the app and delete local .chroma/ to rebuild |
-| Python version mismatch | Run setup from the repo root; uv manages the Python 3.11 constraint |
-| LangSmith auth error | Local execution does not require LangSmith; leave tracing false and its key unset |
+Completed notebooks remain in workshop_walkthrough/ and take_home_lab/. Optional LangSmith exercises are not required by the local runner.
