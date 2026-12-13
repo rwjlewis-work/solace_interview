@@ -1,12 +1,14 @@
 """Two-command local demo: persist a review interrupt, restart, then resume."""
 import argparse
 import json
+import os
 import sys
 import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
 
 
 def main():
