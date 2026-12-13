@@ -3,20 +3,31 @@
 ## Test inventory
 | Test | Evidence |
 |---|---|
-| Valid payload | test_valid_payload_passes checks the sample against the demo contract. |
-| Invalid payload | test_invalid_payload_reports_multiple_findings checks reference, date, and coding exceptions. |
-| Required field | test_missing_required_field checks a missing submission ID. |
-| Unsupported resource | test_unsupported_resource_type checks unsupported demo resource types. |
-| Invalid JSON shape | test_non_object_payload rejects an array as a submission object. |
-| Policy citations | test_exception_retrieval_returns_cited_policy and test_clean_submission_returns_synthetic_policy check stable local citations and text. |
-| Human approval | test_valid_payload_approved checks interrupt/resume and accepted outcome. |
-| Validation cannot be overridden | test_invalid_payload_approval_does_not_bypass_validation ensures invalid input is returned for correction after approve. |
-| Human rejection | test_rejection_is_recorded checks rejection as final disposition. |
+| Valid / invalid submissions | Deterministic contract validation checks required fields, resource types, subject references, dates, and coded values. |
+| Document-backed policy retrieval | Searches the local Markdown corpus, ranks passages against exception codes/fields/messages, and returns the excerpt, filename, section, score, and stable citation ID. |
+| Human approval / rejection | LangGraph pauses at a human interrupt and resumes with the explicit reviewer decision. |
+| Validation cannot be overridden | An approval decision does not accept a payload with validation failures. |
+| Process restart | A test closes the first SQLite checkpointer, opens a new checkpointer and graph instance against the same database, and resumes the pending thread. |
 
 ## Evaluation method
-Evaluation is deterministic and assertion-based, not an LLM-judge score. The suite contains ten tests across validation, policy retrieval, and graph review behavior. A passing run means the demo contract and expected state transitions passed in that environment. It does not establish FHIR conformance, clinical correctness, security effectiveness, operational performance, or production readiness.
+The test suite is deterministic and assertion-based; it does not use an LLM judge and does not require Ollama. It checks the example contract, retrieval ranking and citations, expected graph state transitions, and durable checkpoint recovery. A passing run is evidence only for these tests in that environment. It does not establish semantic retrieval quality at scale, FHIR conformance, clinical correctness, security effectiveness, operational performance, or production readiness.
 
-Run locally and capture the actual result:
+Run locally:
     .venv\Scripts\python.exe -m unittest discover -s tests -v
 
-No pass/fail result is pre-populated; results depend on executing the suite against the checked-out branch and installed dependency versions.
+## Durable pause / restart / resume demonstration
+Use two separate CMD windows or terminate the first process after it pauses.
+
+1. Start and persist the interrupt:
+    .venv\Scripts\python.exe scripts\run_partner_onboarding.py --mode start --payload examples\partner_payload_invalid.json
+2. Copy the printed THREAD_ID. The process exits while the review is pending.
+3. In a new process, resume the same thread:
+    .venv\Scripts\python.exe scripts\run_partner_onboarding.py --mode resume --thread-id <THREAD_ID> --decision approve --reviewer demo-reviewer --comment "Reviewed after process restart"
+4. The final outcome should be RETURNED_FOR_CORRECTION for the invalid fixture, even though the reviewer selected approve.
+
+The default database is .local\partner_onboarding_checkpoints.sqlite3. It is local application state, is excluded from Git, and must be protected from unauthorized modification. Use a separate database path for isolated runs with --db.
+
+## What the evidence does not establish
+- The policy corpus is a small fictional Markdown corpus. Retrieval is deterministic lexical ranking, not vector/semantic retrieval, and policy text is not an authoritative DHA source.
+- The checkpoint test proves recovery across two checkpointer/graph instances in one test process; the CLI procedure demonstrates the corresponding separate-process use. Do not claim multi-user concurrency, distributed persistence, high availability, or production database characteristics.
+- The comparison in docs/INTEGRATION_SEAM_COMPARISON.md is a qualitative architecture comparison, not a benchmark or measured LOC study.
