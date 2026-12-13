@@ -68,7 +68,7 @@ Expected outcomes:
 - Invalid payload + approve: RETURNED_FOR_CORRECTION
 - Valid payload + reject: REJECTED_BY_REVIEWER
 
-The nine tests cover deterministic validation, exception codes, cited policy retrieval, LangGraph interrupt/resume, approval, rejection, and the non-bypassable validation rule. No test result is claimed until the suite is executed.
+The ten tests cover deterministic validation, exception codes, cited policy retrieval, LangGraph interrupt/resume, approval, rejection, and the non-bypassable validation rule. No test result is claimed until the suite is executed.
 
 ## Architecture
     Windows 11 workstation
