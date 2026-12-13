@@ -6,6 +6,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, TypedDict
 
+from langchain_core.callbacks.manager import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
@@ -85,84 +88,67 @@ def _policy_sections(policy_dir: Path) -> list[dict[str, str]]:
     return sections
 
 
+class LocalPolicyRetriever(BaseRetriever):
+    """LangChain retriever interface over the local fictional policy corpus."""
+
+    policy_dir: str = str(DEFAULT_POLICY_DIR)
+    top_k: int = 3
+
+    def _get_relevant_documents(
+        self,
+        query: str,
+        *,
+        run_manager: CallbackManagerForRetrieverRun,
+    ) -> list[Document]:
+        docs = _policy_sections(Path(self.policy_dir))
+        terms = [t.lower() for t in TOKEN_RE.findall(query)]
+        qcounts = Counter(terms)
+        scored = []
+        for doc in docs:
+            haystack = (doc["title"] + " " + doc["section"] + " " + doc["text"]).lower()
+            counts = Counter(t.lower() for t in TOKEN_RE.findall(haystack))
+            score = sum(min(qcount, counts[term]) for term, qcount in qcounts.items())
+            if score:
+                scored.append((score, doc))
+        scored.sort(key=lambda item: (-item[0], item[1]["source"], item[1]["section"]))
+        results = []
+        for score, doc in scored[:self.top_k]:
+            slug = re.sub(r"[^a-z0-9]+", "-", doc["section"].lower()).strip("-")
+            citation = f"{Path(doc['source']).stem.upper()}#{slug}"
+            results.append(Document(
+                page_content=doc["text"],
+                metadata={
+                    "citation": citation,
+                    "source": doc["source"],
+                    "title": doc["title"],
+                    "section": doc["section"],
+                    "score": score,
+                },
+            ))
+        return results
+
+
 def retrieve_policies(findings: list[dict[str, str]], policy_dir: Path | None = None, top_k: int = 3) -> list[dict[str, Any]]:
-    """Retrieve actual local policy passages using deterministic lexical relevance ranking."""
-    policy_dir = Path(policy_dir) if policy_dir else DEFAULT_POLICY_DIR
-    docs = _policy_sections(policy_dir)
-    query = " ".join([f.get("code", "") + " " + f.get("field", "") + " " + f.get("message", "") for f in findings])
+    """Retrieve ranked local policy passages through LangChain's BaseRetriever interface."""
+    query = " ".join(
+        f.get("code", "") + " " + f.get("field", "") + " " + f.get("message", "")
+        for f in findings
+    )
     if not query.strip():
         query = "partner submission onboarding data quality synthetic data review"
-    terms = [t.lower() for t in TOKEN_RE.findall(query)]
-    qcounts = Counter(terms)
-    scored = []
-    for doc in docs:
-        haystack = (doc["title"] + " " + doc["section"] + " " + doc["text"]).lower()
-        tokens = [t.lower() for t in TOKEN_RE.findall(haystack)]
-        counts = Counter(tokens)
-        score = sum(min(qcount, counts[term]) for term, qcount in qcounts.items())
-        if score:
-            scored.append((score, doc))
-    scored.sort(key=lambda item: (-item[0], item[1]["source"], item[1]["section"]))
-    results = []
-    for score, doc in scored[:top_k]:
-        slug = re.sub(r"[^a-z0-9]+", "-", doc["section"].lower()).strip("-")
-        results.append({
-            "citation": f"{Path(doc['source']).stem.upper()}#{slug}",
-            "source": doc["source"],
-            "title": doc["title"],
-            "section": doc["section"],
-            "score": score,
-            "text": doc["text"],
-        })
-    return results
+    retriever = LocalPolicyRetriever(
+        policy_dir=str(policy_dir or DEFAULT_POLICY_DIR),
+        top_k=top_k,
+    )
+    return [
+        {
+            "citation": doc.metadata["citation"],
+            "source": doc.metadata["source"],
+            "title": doc.metadata["title"],
+            "section": doc.metadata["section"],
+            "score": doc.metadata["score"],
+            "text": doc.page_content,
+        }
+        for doc in retriever.invoke(query)
+    ]
 
-
-def validate_node(state):
-    return {"validation": validate_payload(state["payload"])}
-
-
-def policy_node(state):
-    return {"policy_matches": retrieve_policies(state["validation"]["findings"])}
-
-
-def review_node(state):
-    decision = interrupt({
-        "type": "partner_onboarding_review",
-        "partner_id": state["payload"].get("partner_id", "unknown"),
-        "submission_id": state["payload"].get("submission_id", "unknown"),
-        "validation": state["validation"],
-        "policy_matches": state["policy_matches"],
-        "instruction": "Review validation findings and retrieved policy passages with citations. Approval does not override validation failures.",
-    })
-    if not isinstance(decision, dict) or decision.get("decision") not in {"approve", "reject"}:
-        decision = {"decision": "reject", "reviewer": "invalid-or-missing", "comment": "Valid explicit reviewer decision not supplied."}
-    return {"review": decision}
-
-
-def finalize_node(state):
-    valid = state["validation"]["valid"]
-    approved = state["review"]["decision"] == "approve"
-    status = "REJECTED_BY_REVIEWER" if not approved else ("APPROVED_FOR_DEMO_ONBOARDING" if valid else "RETURNED_FOR_CORRECTION")
-    return {"outcome": {
-        "status": status, "accepted": bool(valid and approved),
-        "partner_id": state["payload"].get("partner_id"),
-        "submission_id": state["payload"].get("submission_id"),
-        "finding_count": len(state["validation"]["findings"]),
-        "reviewer": state["review"].get("reviewer", "unspecified"),
-        "comment": state["review"].get("comment", ""),
-        "policy_citations": [p["citation"] for p in state["policy_matches"]],
-    }}
-
-
-def build_onboarding_graph(checkpointer=None):
-    graph = StateGraph(OnboardingState)
-    graph.add_node("deterministic_validation", validate_node)
-    graph.add_node("cited_policy_retrieval", policy_node)
-    graph.add_node("human_approval", review_node)
-    graph.add_node("finalize", finalize_node)
-    graph.add_edge(START, "deterministic_validation")
-    graph.add_edge("deterministic_validation", "cited_policy_retrieval")
-    graph.add_edge("cited_policy_retrieval", "human_approval")
-    graph.add_edge("human_approval", "finalize")
-    graph.add_edge("finalize", END)
-    return graph.compile(checkpointer=checkpointer)
