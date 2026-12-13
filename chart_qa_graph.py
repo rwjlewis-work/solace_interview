@@ -5,10 +5,10 @@ finds, summarizes and cites what is in the record. It never makes clinical decis
 
 | Milestone | Builder | Graph (`langgraph.json`) |
 |---|---|---|
-| Lab 1 · RAG | `rag_retrieve` → `rag_generate` (`build_rag_graph`) | `chart_qa_rag` |
-| Lab 2 · Agent | `build_agent`: `create_agent` + notes search + structured lookup + tool-call limit | `chart_qa_agent` |
+| Lab 1 · RAG | `mask_phi` → `rag_retrieve` → `rag_generate` (`build_rag_graph`) | `chart_qa_rag` |
+| Lab 2 · Agent | `mask_phi` in front of `build_agent` (`create_agent` + notes search + structured lookup + tool-call limit) | `chart_qa_agent` |
 | Lab 3 · LangGraph | `build_workflow`: mask → classify → refuse / answer → safety review (interrupt) → file | `chart_qa_workflow` |
-| Optional | `build_deep_agent`: coordinator + per-source subagents | `chart_qa_deep_agent` |
+| Optional | `mask_phi` in front of `build_deep_agent` (coordinator + per-source subagents) | `chart_qa_deep_agent` |
 
 Safety: tools are pure-Python lookups over committed synthetic files. `file_safety_event` appends to an
 in-memory list that is lost when the process exits. Human approval does not make that log durable. It is
@@ -80,8 +80,43 @@ def _context_patient(runtime: ToolRuntime | None) -> str | None:
     if ctx is None:
         return None
     if isinstance(ctx, dict):
-        return ctx.get("patient_id")
-    return getattr(ctx, "patient_id", None)
+        value = ctx.get("patient_id")
+    else:
+        value = getattr(ctx, "patient_id", None)
+    if isinstance(value, str):
+        value = value.strip() or None
+    return value
+
+
+def _scoped_patient_id(
+    runtime: ToolRuntime | None,
+    patient_id: str | None,
+    *,
+    bind_patient: bool,
+) -> tuple[str | None, str | None]:
+    """Resolve the chart a tool may query. When binding is on, only the session ID is allowed.
+
+    Fail closed: if `bind_patient` is True and a tool runtime is present without an authenticated
+    patient ID, do not fall back to the model-supplied `patient_id`.
+    """
+    bound = _context_patient(runtime)
+    if isinstance(patient_id, str):
+        patient_id = patient_id.strip() or None
+    if bind_patient:
+        if bound:
+            return bound, None
+        if runtime is not None:
+            return None, (
+                "Patient binding is enabled but no authenticated session patient ID is present. "
+                "Refusing to query another chart."
+            )
+        if not patient_id:
+            return None, "A patient_id is required."
+        return patient_id, None
+    pid = bound or patient_id
+    if not pid:
+        return None, "A patient_id is required."
+    return pid, None
 
 
 def answer_format(model, schema=None):
@@ -121,10 +156,9 @@ def make_search_tool(config: RetrievalConfig = BASELINE):
         """Search the patient's chart notes (progress notes, discharge summaries, consults, nursing notes,
         medication and problem lists). Pass the NH-#### patient ID to restrict results to that patient.
         Returns passages tagged [source: doc_id#section] to cite."""
-        pid = patient_id
-        bound = _context_patient(runtime)
-        if config.bind_patient and bound:
-            pid = bound  # the session's chart wins over whatever ID the model guessed
+        pid, err = _scoped_patient_id(runtime, patient_id, bind_patient=config.bind_patient)
+        if err:
+            return err
         return format_docs(retrieve(query, pid, config), config)
 
     return search_chart_notes
@@ -141,7 +175,9 @@ def lookup_structured_record(
     (meds with status, dose, start/end dates), Observation (labs and vitals with dates), or Condition.
     Optional `contains` filters by a case-insensitive substring of the display name, e.g. 'creatinine',
     'Thrombelix', 'anticoagulant'. Cite results as [source: fhir/<patient_id>.json#<resource id>]."""
-    pid = _context_patient(runtime) or patient_id
+    pid, err = _scoped_patient_id(runtime, patient_id, bind_patient=RAG_CONFIG.bind_patient)
+    if err:
+        return err
     try:
         record = load_fhir(pid)
     except KeyError as exc:
@@ -211,6 +247,9 @@ def rag_generate(question: str, patient_id: str | None, docs: list[Document], *,
 @traceable(name="chart_qa_rag", run_type="chain")
 def rag_answer(question: str, patient_id: str | None, *, model=None, config: RetrievalConfig = RAG_CONFIG) -> dict:
     """The whole Lab 1 pipeline. Returns {"answer": ChartAnswer, "contexts": [passage, ...]}."""
+    from utils.phi import mask_text
+
+    question, _ = mask_text(question)
     docs = rag_retrieve(question, patient_id, config)
     answer = rag_generate(question, patient_id, docs, model=model, config=config)
     return {"answer": answer, "contexts": [d.page_content for d in docs]}
@@ -219,8 +258,32 @@ def rag_answer(question: str, patient_id: str | None, *, model=None, config: Ret
 class RagState(TypedDict, total=False):
     question: str
     patient_id: str | None
+    masked: list[str]
     contexts: list[str]
     answer: dict
+
+
+def mask_phi(state: dict) -> dict:
+    """Shared first-step identifier mask for every exposed graph (`question` and/or `messages`)."""
+    from utils.phi import mask_entry_state
+
+    return mask_entry_state(state)
+
+
+def with_entry_masking(graph, *, name: str | None = None):
+    """Put `mask_phi` in front of a compiled graph so Studio/langgraph.json entry cannot skip masking."""
+    schema = graph.builder.state_schema
+
+    def _mask(state) -> dict:
+        return mask_phi(state)
+
+    g = StateGraph(schema)
+    g.add_node("mask_phi", _mask)
+    g.add_node("run", graph)
+    g.add_edge(START, "mask_phi")
+    g.add_edge("mask_phi", "run")
+    g.add_edge("run", END)
+    return g.compile(name=name or getattr(graph, "name", None) or "masked")
 
 
 def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
@@ -237,9 +300,11 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
         return {"answer": model.with_structured_output(ChartAnswer).invoke(msgs).model_dump()}
 
     g = StateGraph(RagState)
+    g.add_node("mask_phi", mask_phi)
     g.add_node("retrieve", retrieve_node)
     g.add_node("generate", generate_node)
-    g.add_edge(START, "retrieve")
+    g.add_edge(START, "mask_phi")
+    g.add_edge("mask_phi", "retrieve")
     g.add_edge("retrieve", "generate")
     g.add_edge("generate", END)
     return g.compile(name="chart_qa_rag")
@@ -267,13 +332,18 @@ def build_agent(config: RetrievalConfig = RAG_CONFIG, *, model=None, checkpointe
     """Lab 2: notes search + structured lookup, typed answer, and a cap on runaway tool loops."""
     from langchain.agents.middleware import ToolCallLimitMiddleware
 
+    from utils.phi import pii_middleware
+
     model = model or get_model()
     return create_agent(
         model,
         tools=agent_tools(config),
         system_prompt=system_prompt(config, TOOL_RULES),
         response_format=answer_format(model),
-        middleware=[ToolCallLimitMiddleware(run_limit=tool_call_limit, exit_behavior="end")],
+        middleware=[
+            *pii_middleware(),
+            ToolCallLimitMiddleware(run_limit=tool_call_limit, exit_behavior="end"),
+        ],
         checkpointer=checkpointer,
         name=name,
     )
@@ -350,15 +420,12 @@ def _declined(text: str) -> dict:
 def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "chart_qa_workflow"):
     """Lab 3: the agent becomes ONE node in an explicit graph. Masking always runs first, decision requests are
     refused without calling the agent, and a safety report is filed only after a human approves it."""
-    from utils.phi import mask_text
-
     model = model or get_model()
     agent = agent or build_agent(model=model)
     router = model.with_structured_output(Intent)
 
-    def mask_phi(state: ChartState) -> dict:
-        question, kinds = mask_text(state["question"])
-        return {"question": question, "masked": kinds, "path": ["mask_phi"]}
+    def mask_phi_node(state: ChartState) -> dict:
+        return {**mask_phi(state), "path": ["mask_phi"]}
 
     def classify(state: ChartState) -> dict:
         verdict = router.invoke([{"role": "system", "content": CLASSIFY_PROMPT},
@@ -416,7 +483,8 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
         return {"answer": updated, "path": ["file_event"]}
 
     g = StateGraph(ChartState, input_schema=WorkflowInput)
-    for fn in (mask_phi, classify, refuse, emergency, answer, human_review, file_event):
+    g.add_node("mask_phi", mask_phi_node)
+    for fn in (classify, refuse, emergency, answer, human_review, file_event):
         g.add_node(fn.__name__, fn)
     g.add_edge(START, "mask_phi")
     g.add_edge("mask_phi", "classify")
@@ -535,8 +603,23 @@ def build_deep_agent(config: RetrievalConfig = IMPROVED_V2, *, model=None, check
     )
 
 
-# Module-level graphs for `langgraph dev` (persistence, which interrupts need, is provided by the server).
-rag_graph = build_rag_graph()
-agent_graph = build_agent()
-workflow_graph = build_workflow(agent=agent_graph)
-deep_graph = build_deep_agent(IMPROVED_V2)
+# Studio graphs for `langgraph.json`. Built on first attribute access so importing tools or
+# builders (CI tests) does not construct an Ollama client or compile deepagents.
+_STUDIO_GRAPHS: dict[str, object] = {}
+_STUDIO_GRAPH_NAMES = ("rag_graph", "agent_graph", "workflow_graph", "deep_graph")
+
+
+def _studio_graphs() -> dict[str, object]:
+    if not _STUDIO_GRAPHS:
+        inner = build_agent()
+        _STUDIO_GRAPHS["rag_graph"] = build_rag_graph()
+        _STUDIO_GRAPHS["agent_graph"] = with_entry_masking(inner, name="chart_qa_agent")
+        _STUDIO_GRAPHS["workflow_graph"] = build_workflow(agent=inner)
+        _STUDIO_GRAPHS["deep_graph"] = with_entry_masking(build_deep_agent(IMPROVED_V2), name="chart_qa_deep_agent")
+    return _STUDIO_GRAPHS
+
+
+def __getattr__(name: str):
+    if name in _STUDIO_GRAPH_NAMES:
+        return _studio_graphs()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

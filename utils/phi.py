@@ -17,6 +17,8 @@ code powers both `mask_text()` (used at the app entry point, before tracing) and
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from utils.corpus import roster
 
@@ -112,6 +114,50 @@ def mask_text(text: str) -> tuple[str, list[str]]:
         last = m["end"]
     out.append(text[last:])
     return "".join(out), sorted({m["type"] for m in matches})
+
+
+def _message_content(message: Any) -> Any:
+    if isinstance(message, Mapping):
+        return message.get("content")
+    return getattr(message, "content", None)
+
+
+def _with_message_content(message: Any, content: Any) -> Any:
+    if isinstance(message, dict):
+        return {**message, "content": content}
+    if hasattr(message, "model_copy"):
+        return message.model_copy(update={"content": content})
+    return message
+
+
+def mask_entry_state(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Shared graph-entry mask: rewrite `question` and/or `messages` with `mask_text`.
+
+    Demonstration-level only. Apply this as the first node (or wrapper) of every exposed graph
+    so identifiers are not sent into retrieval, tools, or the model through a bypass path.
+    """
+    updates: dict[str, Any] = {}
+    kinds: list[str] = []
+    question = state.get("question")
+    if isinstance(question, str):
+        masked_question, question_kinds = mask_text(question)
+        updates["question"] = masked_question
+        kinds.extend(question_kinds)
+    messages = state.get("messages")
+    if messages:
+        masked_messages = []
+        for message in messages:
+            content = _message_content(message)
+            if isinstance(content, str):
+                new_content, message_kinds = mask_text(content)
+                kinds.extend(message_kinds)
+            else:
+                new_content = content
+            masked_messages.append(_with_message_content(message, new_content))
+        updates["messages"] = masked_messages
+    if "question" in updates:
+        updates["masked"] = sorted(set(kinds))
+    return updates
 
 
 def pii_middleware(**kwargs) -> list:

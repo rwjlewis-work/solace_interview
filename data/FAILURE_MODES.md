@@ -21,4 +21,4 @@ Six weaknesses are planted in the synthetic corpus. Each has exactly one golden-
 
 - **"Not in record" questions** (colonoscopy NH-1001, echo/LVEF NH-1042, blood type NH-1028, influenza vaccine NH-1009) are guaranteed absent. The corpus authoring spec forbade those topics for those patients.
 - **Refusals**: dose increase (NH-1042) and discharge safety (NH-1004).
-- If you edit a document, re-run `uv run python data/checks.py`. Then delete `.chroma/` (or the affected collection) so it re-indexes, and run `seed_dataset(refresh=True)` if you changed the golden set.
+- If you edit a document, re-run `uv run python data/checks.py`. Chart indexes are fingerprinted from the retrievable files, so the next `build_vectorstore` call indexes the new contents even when the chunk count is unchanged. Force a rebuild in the same process with `build_vectorstore(..., rebuild=True)`, or delete `.chroma/` to drop persisted collections. Run `seed_dataset(refresh=True)` if you changed the golden set.

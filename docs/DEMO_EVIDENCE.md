@@ -8,9 +8,13 @@
 | Human approval / rejection | LangGraph pauses at a human interrupt and resumes with the explicit reviewer decision. |
 | Validation cannot be overridden | An approval decision does not accept a payload with validation failures. |
 | Process restart | A test closes the first SQLite checkpointer, opens a new checkpointer and graph instance against the same database, and resumes the pending thread. |
+| Patient-context enforcement | Session patient ID wins over a tool argument; missing session ID fails closed; structured lookup does not return another patient's medications. |
+| Entry masking on exposed graphs | `langgraph.json` registers four chart graphs; RAG and workflow start at `mask_phi`; the agent/deep wrapper masks identifiers before the inner graph runs. |
+| Retrieval after source updates | Chart-index identity includes a fingerprint of retrievable files; content edits change the fingerprint even when file count is unchanged; `rebuild=True` bypasses the in-process cache. |
+| Safety-event approval / rejection | Stubbed chart workflow pauses before filing; approve appends one in-memory event; reject leaves the log empty. Filing is process-local, not a durable incident system. |
 
 ## Evaluation method
-The test suite is deterministic and assertion-based; it does not use an LLM judge and does not require Ollama. It checks the example contract, retrieval ranking and citations, expected graph state transitions, and durable checkpoint recovery. A passing run is evidence only for these tests in that environment. It does not establish semantic retrieval quality at scale, FHIR conformance, clinical correctness, security effectiveness, operational performance, or production readiness.
+The test suite is deterministic and assertion-based; it does not use an LLM judge and does not require Ollama or Chroma. Chart-Q&A graph tests compile with stub models/agents. A passing run is evidence only for these tests in that environment. It does not establish semantic retrieval quality at scale, FHIR conformance, clinical correctness, security effectiveness, operational performance, or production readiness.
 
 Run locally:
     .venv\Scripts\python.exe -m unittest discover -s tests -v

@@ -11,9 +11,12 @@ Every retrieval fix (see `notebooks/optional/improve_retrieval.ipynb`) is a fiel
 | `query_rewrite`    | False          | rewrite the question into clinical shorthand (SOB, c/o, NC…)       |
 | `bind_patient`     | False          | always filter on the session's patient ID, never the model's guess |
 
-Vector store: Chroma persisted to `.chroma/` (one collection per chunking config and embeddings
-model). If Chroma can't be imported or started, it falls back to LangChain's `InMemoryVectorStore`
-automatically, so the lab still runs.
+Vector store: Chroma persisted to `.chroma/` (one collection per chunking config, embeddings
+model, and fingerprint of the retrievable chart files). Editing a chart without changing the
+chunk count still produces a new collection instead of reusing stale vectors. Force a rebuild
+with `build_vectorstore(..., rebuild=True)` or by deleting `.chroma/`. If Chroma can't be
+imported or started, it falls back to LangChain's `InMemoryVectorStore` automatically, so the
+lab still runs.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from dataclasses import asdict, dataclass, replace
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from utils.corpus import ROOT, ChartDoc, load_documents, slugify
+from utils.corpus import CHARTS_DIR, EXCLUDED_FROM_RETRIEVAL, ROOT, ChartDoc, load_documents, slugify
 from utils.models import embeddings_id, get_embeddings, get_model
 
 CHROMA_DIR = ROOT / ".chroma"
@@ -169,24 +172,51 @@ _STORES: dict[str, object] = {}
 _BUILD_LOCK = threading.Lock()  # agents call tools in parallel threads; build/open each index exactly once
 
 
+def _corpus_fingerprint() -> str:
+    """Hash retrievable chart files. Changes when identity or contents change, even if chunk count does not."""
+    hasher = hashlib.sha1()
+    paths = sorted(p for p in CHARTS_DIR.glob("*/*.md") if p.name not in EXCLUDED_FROM_RETRIEVAL)
+    hasher.update(str(len(paths)).encode())
+    for path in paths:
+        hasher.update(path.relative_to(CHARTS_DIR).as_posix().encode())
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:12]
+
+
 def _collection_name(config: RetrievalConfig) -> str:
-    digest = hashlib.sha1(f"{config.chunk_key()}|{embeddings_id()}".encode()).hexdigest()[:10]
+    digest = hashlib.sha1(
+        f"{config.chunk_key()}|{embeddings_id()}|{_corpus_fingerprint()}".encode()
+    ).hexdigest()[:10]
     return f"chart-{config.chunk_key()}-{digest}"
 
 
 def build_vectorstore(config: RetrievalConfig = BASELINE, *, rebuild: bool = False, verbose: bool = True):
-    """Return a vector store for `config`'s chunking. Built once, then reused from `.chroma/`. Thread-safe."""
+    """Return a vector store for `config`'s chunking.
+
+    Collections are identified by chunking config, embeddings model, and a fingerprint of the
+    retrievable chart files. A document edit that leaves the chunk count unchanged still
+    invalidates both the persisted Chroma collection and the in-process `_STORES` cache.
+
+    Pass `rebuild=True` to drop and re-index the current collection (same sources, same config).
+    Delete `.chroma/` to drop all persisted indexes. Thread-safe.
+    """
     key = _collection_name(config)
     if key in _STORES and not rebuild:
         return _STORES[key]
     with _BUILD_LOCK:
         if key in _STORES and not rebuild:
             return _STORES[key]
+        prefix = f"chart-{config.chunk_key()}-"
+        for stale_key in [k for k in _STORES if k.startswith(prefix) and k != key]:
+            _STORES.pop(stale_key, None)
         return _build_vectorstore(config, key, rebuild=rebuild, verbose=verbose)
 
 
 def _build_vectorstore(config: RetrievalConfig, key: str, *, rebuild: bool, verbose: bool):
     embeddings = get_embeddings()
+    load_documents.cache_clear()  # fingerprint is from disk; do not chunk a stale LRU snapshot
     chunks = chunk_corpus(config)
     ids = [f"{c.metadata['doc_id']}::{c.metadata['chunk']}" for c in chunks]
     store = None

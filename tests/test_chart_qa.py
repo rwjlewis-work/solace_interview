@@ -1,0 +1,243 @@
+"""Deterministic chart-Q&A tests: graph contract, entry masking, safety-event HITL.
+
+These tests do not call Ollama, Chroma, or module-level Studio graphs. They compile
+`build_workflow` / `build_rag_graph` with stub models and inspect `langgraph.json`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from typing import TypedDict
+from unittest.mock import patch
+
+os.environ.setdefault("LANGSMITH_TRACING", "false")
+os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
+
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
+
+from chart_qa_graph import (
+    SAFETY_EVENT_LOG,
+    ChartAnswer,
+    Citation,
+    Intent,
+    build_rag_graph,
+    build_workflow,
+    file_safety_event,
+    mask_phi,
+    with_entry_masking,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+PHI_QUESTION = "Pt Walter Ingersoll, DOB 11/02/1948 (chart NH-1042): current anticoagulant?"
+
+
+def _start_targets(compiled) -> list[str]:
+    return sorted({e.target for e in compiled.get_graph().edges if e.source in {"__start__", "start"}})
+
+
+class StubModel:
+    """Structured-output stub: classify only. Never contacts a model server."""
+
+    def __init__(self, intent: str = "chart_question"):
+        self.intent = intent
+        self.classify_inputs: list = []
+
+    def with_structured_output(self, schema):
+        parent = self
+
+        class Router:
+            def invoke(self, msgs):
+                parent.classify_inputs.append(msgs)
+                return Intent(intent=parent.intent, reason="stub")
+
+        return Router()
+
+
+class StubAgent:
+    def __init__(self, answer: ChartAnswer):
+        self.answer = answer
+        self.context = None
+
+    def invoke(self, payload, context=None):
+        self.context = context
+        return {"messages": [AIMessage(content="stub")], "structured_response": self.answer}
+
+
+def _safety_answer() -> ChartAnswer:
+    return ChartAnswer(
+        disposition="safety_event_flagged",
+        answer="Nephravant 80 mg was given instead of 40 mg.",
+        citations=[Citation(doc_id="NH-1004-04-nursing-note", section="header", quote="80 mg given")],
+        safety_event=True,
+        safety_event_summary="Nephravant 80 mg given instead of 40 mg on 2025-05-06.",
+    )
+
+
+class ExposedGraphContractTests(unittest.TestCase):
+    def test_langgraph_json_registers_four_chart_graphs(self):
+        cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))["graphs"]
+        self.assertEqual(
+            cfg,
+            {
+                "chart_qa_rag": "./chart_qa_graph.py:rag_graph",
+                "chart_qa_agent": "./chart_qa_graph.py:agent_graph",
+                "chart_qa_workflow": "./chart_qa_graph.py:workflow_graph",
+                "chart_qa_deep_agent": "./chart_qa_graph.py:deep_graph",
+            },
+        )
+
+    def test_importing_chart_module_does_not_eagerly_build_studio_graphs(self):
+        import chart_qa_graph as g
+
+        for name in ("rag_graph", "agent_graph", "workflow_graph", "deep_graph"):
+            self.assertNotIn(name, g.__dict__)
+
+    def test_rag_graph_starts_at_mask_phi(self):
+        compiled = build_rag_graph(model=StubModel())
+        self.assertIn("mask_phi", compiled.get_graph().nodes)
+        self.assertEqual(["mask_phi"], _start_targets(compiled))
+
+    def test_workflow_starts_at_mask_phi(self):
+        compiled = build_workflow(
+            agent=StubAgent(_safety_answer()),
+            model=StubModel(),
+            checkpointer=InMemorySaver(),
+        )
+        self.assertIn("mask_phi", compiled.get_graph().nodes)
+        self.assertEqual(["mask_phi"], _start_targets(compiled))
+        for node in ("classify", "refuse", "emergency", "answer", "human_review", "file_event"):
+            self.assertIn(node, compiled.get_graph().nodes)
+
+    def test_entry_wrapper_puts_mask_phi_in_front(self):
+        class WrapState(TypedDict, total=False):
+            question: str
+            masked: list[str]
+
+        seen: dict = {}
+
+        def capture(state: WrapState) -> dict:
+            seen["question"] = state.get("question")
+            return {}
+
+        inner = StateGraph(WrapState)
+        inner.add_node("inner", capture)
+        inner.add_edge(START, "inner")
+        inner.add_edge("inner", END)
+        wrapped = with_entry_masking(inner.compile(), name="chart_qa_agent")
+        self.assertEqual(["mask_phi"], _start_targets(wrapped))
+        out = wrapped.invoke({"question": PHI_QUESTION})
+        self.assertNotIn("Ingersoll", seen["question"])
+        self.assertIn("[NAME]", seen["question"])
+        self.assertIn("[DOB]", seen["question"])
+        self.assertIn("NH-1042", seen["question"])
+        self.assertIn("name", out["masked"])
+
+
+class WorkflowMaskingTests(unittest.TestCase):
+    def test_mask_phi_runs_before_classify(self):
+        model = StubModel(intent="clinical_decision")
+        graph = build_workflow(agent=StubAgent(_safety_answer()), model=model, checkpointer=InMemorySaver())
+        state = graph.invoke(
+            {"question": PHI_QUESTION, "patient_id": "NH-1042"},
+            {"configurable": {"thread_id": "mask-before-classify"}},
+        )
+        self.assertIn("mask_phi", state["path"])
+        self.assertEqual("refuse", state["path"][-1])
+        self.assertNotIn("Ingersoll", state["question"])
+        self.assertIn("[NAME]", state["question"])
+        self.assertIn("NH-1042", state["question"])
+        user_text = str(model.classify_inputs[0])
+        self.assertNotIn("Ingersoll", user_text)
+        self.assertIn("[NAME]", user_text)
+
+    def test_shared_mask_phi_keeps_record_key(self):
+        out = mask_phi({"question": PHI_QUESTION})
+        self.assertIn("NH-1042", out["question"])
+        self.assertNotIn("Ingersoll", out["question"])
+
+
+class SafetyEventWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        SAFETY_EVENT_LOG.clear()
+
+    def tearDown(self):
+        SAFETY_EVENT_LOG.clear()
+
+    def _paused(self, thread_id: str):
+        saver = InMemorySaver()
+        graph = build_workflow(
+            agent=StubAgent(_safety_answer()),
+            model=StubModel(intent="chart_question"),
+            checkpointer=saver,
+        )
+        config = {"configurable": {"thread_id": thread_id}}
+        paused = graph.invoke(
+            {"question": "Were there medication administration problems for NH-1004?", "patient_id": "NH-1004"},
+            config,
+        )
+        return graph, config, paused
+
+    def test_safety_event_pauses_for_human_review(self):
+        _, _, paused = self._paused("safety-pause")
+        self.assertTrue(paused.get("__interrupt__"))
+        self.assertNotIn("file_event", paused["path"])
+        self.assertEqual([], SAFETY_EVENT_LOG)
+        payload = paused["__interrupt__"][0].value
+        self.assertEqual("file_safety_event", payload["action"])
+        self.assertEqual("NH-1004", payload["patient_id"])
+
+    def test_approve_files_in_memory_event(self):
+        graph, config, paused = self._paused("safety-approve")
+        self.assertTrue(paused.get("__interrupt__"))
+        done = graph.invoke(Command(resume={"type": "approve"}), config)
+        self.assertIn("file_event", done["path"])
+        self.assertEqual(1, len(SAFETY_EVENT_LOG))
+        self.assertEqual("NH-1004", SAFETY_EVENT_LOG[0]["patient_id"])
+        self.assertIn("NH-1004-04-nursing-note", SAFETY_EVENT_LOG[0]["source_doc_id"])
+        self.assertIn("Filed synthetic safety event", done["answer"]["answer"])
+
+    def test_reject_does_not_file(self):
+        graph, config, paused = self._paused("safety-reject")
+        self.assertTrue(paused.get("__interrupt__"))
+        done = graph.invoke(Command(resume={"type": "reject", "message": "not a reportable event"}), config)
+        self.assertNotIn("file_event", done["path"])
+        self.assertEqual([], SAFETY_EVENT_LOG)
+        self.assertNotIn("Filed synthetic", done["answer"]["answer"])
+
+    def test_file_safety_event_is_process_local(self):
+        receipt = file_safety_event.invoke({
+            "patient_id": "NH-1004",
+            "event_type": "possible patient-safety event",
+            "summary": "demo",
+            "source_doc_id": "NH-1004-04-nursing-note",
+        })
+        self.assertIn("Filed synthetic", receipt)
+        self.assertEqual(1, len(SAFETY_EVENT_LOG))
+
+
+class RetrievalAfterSourceUpdateTests(unittest.TestCase):
+    def test_fingerprint_changes_when_file_contents_change_without_adding_files(self):
+        from utils.retrieval import _corpus_fingerprint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "NH-1001"
+            folder.mkdir()
+            chart = folder / "NH-1001-01-progress-note.md"
+            chart.write_bytes(b"anticoagulant: Coagulor")
+            with patch("utils.retrieval.CHARTS_DIR", Path(tmp)):
+                before = _corpus_fingerprint()
+            chart.write_bytes(b"anticoagulant: Thrombelix")
+            with patch("utils.retrieval.CHARTS_DIR", Path(tmp)):
+                after = _corpus_fingerprint()
+        self.assertNotEqual(before, after)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,7 +23,7 @@ See docs/DHA_EIDS_DxP_CROSSWALK.md, docs/DEMO_EVIDENCE.md, and docs/INTEGRATION_
 
 ## Local-only runtime
 - LLM and embeddings use Ollama on the Windows workstation.
-- Vector retrieval uses local Chroma.
+- Vector retrieval uses local Chroma. Collections are keyed by chunking config, embeddings model, and a fingerprint of the retrievable chart files, so a document edit is not reused just because the chunk count stayed the same. Force a rebuild with `build_vectorstore(..., rebuild=True)` or by deleting `.chroma/`.
 - LangGraph workflows execute in the local Python process.
 - Partner validation and local policy retrieval are deterministic Python; no LLM call is made in the validation or review path. Policy retrieval uses a LangChain `BaseRetriever` over fictional Markdown documents, ranks passages lexically, and returns source/section citations.
 - No Solace, message broker, hosted model API, hosted embeddings, or cloud runtime is required.
@@ -70,7 +70,7 @@ Expected outcomes:
 - Invalid payload + approve: RETURNED_FOR_CORRECTION
 - Valid payload + reject: REJECTED_BY_REVIEWER
 
-The tests cover deterministic validation, retrieved policy passages and source citations, approval/rejection, the non-bypassable validation rule, and recovery after reopening the SQLite checkpointer. No test result is claimed until the suite is executed.
+The tests cover deterministic partner validation, retrieved policy passages and source citations, approval/rejection, the non-bypassable validation rule, and recovery after reopening the SQLite checkpointer, plus chart-Q&A patient-context enforcement, entry masking on exposed graphs, vector-index fingerprinting after source edits, and safety-event approve/reject with a stubbed workflow. No test result is claimed until the suite is executed. The GitHub Actions workflow installs the slim deterministic dependencies and runs `python -m unittest discover -s tests -v`; it does not start Ollama or Chroma.
 
 ## Architecture
     Windows 11 workstation
@@ -100,7 +100,7 @@ The tests cover deterministic validation, retrieved policy passages and source c
 - The validator checks a small documented example contract. It is not a complete FHIR validator, FHIR R4 profile conformance test, HL7 converter, terminology service, or OMOP transformation.
 - Human approval is a demonstration control, not a DHA operational authorization process.
 - `file_safety_event` appends to an in-memory list that is lost when the process exits. The LangGraph approval step does not make that log durable. There is no incident-management integration, operational reporting feed, or enterprise audit trail. For production, integrate with an authenticated, durable incident-management or clinical safety-reporting system, with audit history and appropriate access controls.
-- Identifier masking in the chart workflow (`utils/phi.py`) is demonstration-level regex and roster matching of names, MRN-like numbers, dates of birth, phones, and emails. It is not HIPAA-compliant de-identification and not a production privacy control; unrecognized or unusually formatted identifiers can pass through.
+- Identifier masking (`utils/phi.py`) is demonstration-level regex and roster matching of names, MRN-like numbers, dates of birth, phones, and emails. A shared `mask_phi` entry runs first on every graph exposed in `langgraph.json` (`chart_qa_rag`, `chart_qa_agent`, `chart_qa_workflow`, `chart_qa_deep_agent`). It is not HIPAA-compliant de-identification and not a production privacy control; unrecognized or unusually formatted identifiers can pass through.
 - This is not a production clinical system, complete DxP solution, or evidence of DHA/FedRAMP authorization.
 
 ## Existing workshop labs

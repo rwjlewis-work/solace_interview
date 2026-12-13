@@ -215,6 +215,13 @@ def check_graph_contract() -> None:
     for node in ("mask_phi", "classify", "refuse", "emergency", "answer", "human_review", "file_event"):
         if node not in wf_nodes:
             errors.append(f"workflow_graph missing node {node}")
+    rag_nodes = set(g.rag_graph.get_graph().nodes)
+    if "mask_phi" not in rag_nodes:
+        errors.append("rag_graph missing node mask_phi")
+    for attr, label in (("agent_graph", "agent_graph"), ("deep_graph", "deep_graph")):
+        nodes = set(getattr(g, attr).get_graph().nodes)
+        if "mask_phi" not in nodes:
+            errors.append(f"{label} missing entry mask_phi")
     ctx_dir = ROOT / "agent_context"
     for rel in ("AGENTS.md", "skills/pre-visit-brief/SKILL.md", "skills/lab-trend/SKILL.md"):
         p = ctx_dir / rel
