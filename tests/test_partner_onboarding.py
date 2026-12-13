@@ -42,6 +42,53 @@ class ValidationTests(unittest.TestCase):
     def test_non_object_payload(self):
         self.assertFalse(validate_payload([])["valid"])
 
+    def test_null_required_string_is_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        payload["partner_id"] = None
+        codes = {x["code"] for x in validate_payload(payload)["findings"]}
+        self.assertIn("FIELD_INVALID", codes)
+
+    def test_null_subject_is_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        payload["subject"] = None
+        result = validate_payload(payload)
+        self.assertFalse(result["valid"])
+        self.assertTrue({"FIELD_INVALID", "REFERENCE_INVALID"} & {x["code"] for x in result["findings"]})
+
+    def test_subject_must_be_an_object(self):
+        payload = sample("partner_payload_valid.json")
+        for subject in ("Patient/SYNTH-001", ["Patient/SYNTH-001"]):
+            with self.subTest(subject=subject):
+                payload["subject"] = subject
+                result = validate_payload(payload)
+                self.assertFalse(result["valid"])
+                self.assertIn("FIELD_INVALID", {x["code"] for x in result["findings"]})
+
+    def test_null_effective_datetime_is_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        payload["effectiveDateTime"] = None
+        self.assertIn("DATETIME_INVALID", {x["code"] for x in validate_payload(payload)["findings"]})
+
+    def test_invalid_timestamp_after_date_prefix_is_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        payload["effectiveDateTime"] = "2026-12-01T99:99:99Z"
+        self.assertIn("DATETIME_INVALID", {x["code"] for x in validate_payload(payload)["findings"]})
+
+    def test_integer_coding_system_or_code_is_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        payload["code"] = {"coding": [{"system": 123, "code": 456}]}
+        self.assertIn("CODING_INCOMPLETE", {x["code"] for x in validate_payload(payload)["findings"]})
+
+    def test_empty_coding_list_is_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        payload["code"] = {"coding": []}
+        self.assertIn("CODING_MISSING", {x["code"] for x in validate_payload(payload)["findings"]})
+
+    def test_non_object_coding_entry_is_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        payload["code"] = {"coding": ["not-an-object"]}
+        self.assertIn("CODING_INCOMPLETE", {x["code"] for x in validate_payload(payload)["findings"]})
+
 
 class PolicyTests(unittest.TestCase):
     def test_exception_retrieval_returns_actual_cited_policy_passage(self):
@@ -59,6 +106,25 @@ class PolicyTests(unittest.TestCase):
     def test_retrieval_is_ranked_by_query_terms(self):
         matches = retrieve_policies([{"code": "RESOURCE_TYPE_UNSUPPORTED", "field": "resource_type", "message": "unsupported resource type"}])
         self.assertEqual("data_quality_exception_handling.md", matches[0]["source"])
+
+    def test_policy_corpus_is_cached(self):
+        from partner_onboarding.workflow import DEFAULT_POLICY_DIR, _cached_policy_sections
+        first = _cached_policy_sections(DEFAULT_POLICY_DIR)
+        second = _cached_policy_sections(DEFAULT_POLICY_DIR)
+        self.assertIs(first, second)
+        self.assertTrue(first)
+
+    def test_zero_overlap_returns_explicit_no_relevant_policy(self):
+        matches = retrieve_policies([{
+            "code": "XYZXYZXYZ",
+            "field": "qqqqqq",
+            "message": "zzzzzzzzzzzz",
+        }])
+        self.assertEqual(1, len(matches))
+        self.assertEqual(0, matches[0]["score"])
+        self.assertIn("no relevant policy", matches[0]["text"].lower())
+        self.assertIn("not semantic", matches[0]["text"].lower())
+        self.assertEqual("NO_RELEVANT_POLICY#lexical-overlap", matches[0]["citation"])
 
 
 class GraphTests(unittest.TestCase):

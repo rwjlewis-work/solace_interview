@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.callbacks.manager import CallbackManagerForRetrieverRun
 from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_POLICY_DIR = ROOT / "policy_docs"
@@ -24,8 +26,8 @@ class OnboardingState(TypedDict, total=False):
     outcome: dict[str, Any]
 
 
-REQUIRED = ("partner_id", "submission_id", "resource_type", "resource_id", "subject", "status", "effectiveDateTime", "code")
-SUPPORTED = {"Observation", "Condition", "Encounter"}
+VALIDATOR_VERSION = "demo-contract-v2"
+SUPPORTED_RESOURCE_TYPES = ("Observation", "Condition", "Encounter")
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]+", re.I)
 
 
@@ -39,40 +41,185 @@ def _term_hits(counts: Counter, term: str) -> int:
     return counts[term + "s"]
 
 
+def _nonempty_str(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must be a non-empty string")
+    return value.strip()
+
+
+NonEmptyStr = Annotated[str, AfterValidator(_nonempty_str)]
+
+
+def _parse_iso8601_timestamp(value: str) -> str:
+    """Parse the entire value as ISO 8601 (date or date-time), including Z timestamps."""
+    text = value.strip()
+    if not text:
+        raise ValueError("effectiveDateTime must be a complete ISO 8601 date or timestamp")
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValueError("effectiveDateTime must be a complete ISO 8601 date or timestamp") from exc
+    return text
+
+
+class SubjectV2(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+    reference: NonEmptyStr
+
+
+class CodingV2(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+    system: NonEmptyStr
+    code: NonEmptyStr
+
+
+class CodeV2(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+    coding: list[CodingV2] = Field(min_length=1)
+
+
+class PartnerSubmissionV2(BaseModel):
+    """Demo contract v2: nested objects, non-null required fields, string coding, full timestamps."""
+
+    model_config = ConfigDict(extra="allow", strict=True)
+    partner_id: NonEmptyStr
+    submission_id: NonEmptyStr
+    resource_type: Literal["Observation", "Condition", "Encounter"]
+    resource_id: NonEmptyStr
+    subject: SubjectV2
+    status: NonEmptyStr
+    effectiveDateTime: Annotated[str, AfterValidator(_parse_iso8601_timestamp)]
+    code: CodeV2
+
+
+def _field_path(loc: tuple[Any, ...]) -> str:
+    parts: list[str] = []
+    for item in loc:
+        if isinstance(item, int):
+            if parts:
+                parts[-1] = f"{parts[-1]}[{item}]"
+            else:
+                parts.append(f"[{item}]")
+        else:
+            parts.append(str(item))
+    return ".".join(parts) or "$"
+
+
+def _map_validation_error(err: dict[str, Any]) -> dict[str, str]:
+    loc = tuple(err.get("loc") or ())
+    field = _field_path(loc)
+    etype = err.get("type", "")
+    head = loc[0] if loc else None
+    incoming = err.get("input")
+
+    if head == "effectiveDateTime":
+        return {
+            "code": "DATETIME_INVALID",
+            "field": "effectiveDateTime",
+            "message": "effectiveDateTime must be a complete ISO 8601 date or timestamp.",
+        }
+    if head == "resource_type":
+        if etype == "missing":
+            return {
+                "code": "REQUIRED_FIELD_MISSING",
+                "field": "resource_type",
+                "message": "Required field 'resource_type' is missing.",
+            }
+        if etype == "literal_error" and isinstance(incoming, str) and incoming.strip():
+            allowed = ", ".join(SUPPORTED_RESOURCE_TYPES[:-1]) + f", and {SUPPORTED_RESOURCE_TYPES[-1]}"
+            return {
+                "code": "RESOURCE_TYPE_UNSUPPORTED",
+                "field": "resource_type",
+                "message": f"Demo supports {allowed} only.",
+            }
+        return {
+            "code": "FIELD_INVALID",
+            "field": "resource_type",
+            "message": "'resource_type' must be a non-empty string.",
+        }
+    if head == "subject":
+        if etype == "missing" and loc == ("subject",):
+            return {
+                "code": "REQUIRED_FIELD_MISSING",
+                "field": "subject",
+                "message": "Required field 'subject' is missing.",
+            }
+        if len(loc) == 1:
+            return {
+                "code": "FIELD_INVALID",
+                "field": "subject",
+                "message": "subject must be an object with a non-empty reference.",
+            }
+        return {
+            "code": "REFERENCE_INVALID",
+            "field": field,
+            "message": "subject.reference must be a non-empty string.",
+        }
+    if head == "code":
+        if etype == "missing" and loc == ("code",):
+            return {
+                "code": "REQUIRED_FIELD_MISSING",
+                "field": "code",
+                "message": "Required field 'code' is missing.",
+            }
+        indexed = any(isinstance(item, int) for item in loc)
+        if indexed or ("coding" in loc and loc[-1] in {"system", "code"}):
+            return {
+                "code": "CODING_INCOMPLETE",
+                "field": field,
+                "message": "Each coding entry requires non-empty string system and code.",
+            }
+        return {
+            "code": "CODING_MISSING",
+            "field": "code.coding",
+            "message": "At least one code.coding entry is required.",
+        }
+    if etype == "missing":
+        name = str(head)
+        return {
+            "code": "REQUIRED_FIELD_MISSING",
+            "field": name,
+            "message": f"Required field '{name}' is missing.",
+        }
+    name = str(head or field)
+    return {
+        "code": "FIELD_INVALID",
+        "field": name,
+        "message": f"'{name}' must be a non-empty string.",
+    }
+
+
 def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Narrow demo-contract validation; no model call and no FHIR conformance claim."""
-    findings = []
+    """Narrow demo-contract v2 validation via Pydantic; no model call and no FHIR conformance claim."""
     if not isinstance(payload, dict):
-        return {"valid": False, "findings": [{"code": "PAYLOAD_NOT_OBJECT", "field": "$", "message": "Payload must be a JSON object."}], "validator": "demo-contract-v1"}
-    for field in REQUIRED:
-        if field not in payload:
-            findings.append({"code": "REQUIRED_FIELD_MISSING", "field": field, "message": f"Required field '{field}' is missing."})
-    for field in ("partner_id", "submission_id", "resource_type", "resource_id", "status"):
-        if field in payload and (not isinstance(payload[field], str) or not payload[field].strip()):
-            findings.append({"code": "FIELD_INVALID", "field": field, "message": f"'{field}' must be a non-empty string."})
-    if isinstance(payload.get("resource_type"), str) and payload["resource_type"] not in SUPPORTED:
-        findings.append({"code": "RESOURCE_TYPE_UNSUPPORTED", "field": "resource_type", "message": "Demo supports Observation, Condition, and Encounter only."})
-    subject = payload.get("subject")
-    if isinstance(subject, dict) and (not isinstance(subject.get("reference"), str) or not subject.get("reference", "").strip()):
-        findings.append({"code": "REFERENCE_INVALID", "field": "subject.reference", "message": "subject.reference must be a non-empty string."})
-    value = payload.get("effectiveDateTime")
-    if value is not None:
-        try:
-            if not isinstance(value, str) or not re.match(r"^\d{4}-\d{2}-\d{2}(T.*)?$", value):
-                raise ValueError()
-            from datetime import date
-            date.fromisoformat(value[:10])
-        except ValueError:
-            findings.append({"code": "DATETIME_INVALID", "field": "effectiveDateTime", "message": "effectiveDateTime must start with an ISO 8601 calendar date (YYYY-MM-DD)."})
-    code = payload.get("code")
-    coding = code.get("coding") if isinstance(code, dict) else None
-    if not isinstance(coding, list) or not coding:
-        findings.append({"code": "CODING_MISSING", "field": "code.coding", "message": "At least one code.coding entry is required."})
-    else:
-        for i, item in enumerate(coding):
-            if not isinstance(item, dict) or not item.get("system") or not item.get("code"):
-                findings.append({"code": "CODING_INCOMPLETE", "field": f"code.coding[{i}]", "message": "Each coding entry requires non-empty system and code."})
-    return {"valid": not findings, "findings": findings, "validator": "demo-contract-v1"}
+        return {
+            "valid": False,
+            "findings": [{
+                "code": "PAYLOAD_NOT_OBJECT",
+                "field": "$",
+                "message": "Payload must be a JSON object.",
+            }],
+            "validator": VALIDATOR_VERSION,
+        }
+    try:
+        PartnerSubmissionV2.model_validate(payload)
+    except ValidationError as exc:
+        return {
+            "valid": False,
+            "findings": [_map_validation_error(err) for err in exc.errors()],
+            "validator": VALIDATOR_VERSION,
+        }
+    return {"valid": True, "findings": [], "validator": VALIDATOR_VERSION}
+
+
+_POLICY_CORPUS_CACHE: dict[str, list[dict[str, str]]] = {}
+
+NO_RELEVANT_POLICY_TEXT = (
+    "No relevant policy passage was found by lexical token-overlap ranking. "
+    "This retriever reuses a cached local Markdown corpus and scores keyword overlap only; "
+    "it is not semantic or vector RAG. A zero-overlap result is not evidence that no policy exists."
+)
 
 
 def _policy_sections(policy_dir: Path) -> list[dict[str, str]]:
@@ -98,8 +245,33 @@ def _policy_sections(policy_dir: Path) -> list[dict[str, str]]:
     return sections
 
 
+def _cached_policy_sections(policy_dir: Path) -> list[dict[str, str]]:
+    """Parse each policy directory once; later retrievals reuse the in-memory sections."""
+    key = str(policy_dir.resolve())
+    cached = _POLICY_CORPUS_CACHE.get(key)
+    if cached is None:
+        cached = _policy_sections(policy_dir)
+        _POLICY_CORPUS_CACHE[key] = cached
+    return cached
+
+
+def _no_relevant_policy_document(query: str) -> Document:
+    return Document(
+        page_content=NO_RELEVANT_POLICY_TEXT,
+        metadata={
+            "citation": "NO_RELEVANT_POLICY#lexical-overlap",
+            "source": "no_relevant_policy",
+            "title": "No relevant policy",
+            "section": "Lexical overlap produced no matches",
+            "score": 0,
+            "no_relevant_policy": True,
+            "query": query,
+        },
+    )
+
+
 class LocalPolicyRetriever(BaseRetriever):
-    """LangChain retriever interface over the local fictional policy corpus."""
+    """Lexical token-overlap retriever over a cached local Markdown corpus. Not semantic RAG."""
 
     policy_dir: str = str(DEFAULT_POLICY_DIR)
     top_k: int = 3
@@ -110,7 +282,7 @@ class LocalPolicyRetriever(BaseRetriever):
         *,
         run_manager: CallbackManagerForRetrieverRun,
     ) -> list[Document]:
-        docs = _policy_sections(Path(self.policy_dir))
+        docs = _cached_policy_sections(Path(self.policy_dir))
         terms = [t.lower() for t in TOKEN_RE.findall(query)]
         qcounts = Counter(terms)
         scored = []
@@ -120,6 +292,8 @@ class LocalPolicyRetriever(BaseRetriever):
             score = sum(min(qcount, _term_hits(counts, term)) for term, qcount in qcounts.items())
             if score:
                 scored.append((score, doc))
+        if not scored:
+            return [_no_relevant_policy_document(query)]
         scored.sort(key=lambda item: (-item[0], item[1]["source"], item[1]["section"]))
         results = []
         for score, doc in scored[:self.top_k]:
@@ -133,13 +307,14 @@ class LocalPolicyRetriever(BaseRetriever):
                     "title": doc["title"],
                     "section": doc["section"],
                     "score": score,
+                    "no_relevant_policy": False,
                 },
             ))
         return results
 
 
 def retrieve_policies(findings: list[dict[str, str]], policy_dir: Path | None = None, top_k: int = 3) -> list[dict[str, Any]]:
-    """Retrieve ranked local policy passages through LangChain's BaseRetriever interface."""
+    """Retrieve ranked local policy passages by lexical overlap. Not semantic RAG."""
     query = " ".join(
         f.get("code", "") + " " + f.get("field", "") + " " + f.get("message", "")
         for f in findings

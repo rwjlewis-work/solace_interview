@@ -99,7 +99,8 @@ The tests cover deterministic validation, retrieved policy passages and source c
 - DEMO-* policy sources are illustrative local rules, not DHA directives or Government-approved policy.
 - The validator checks a small documented example contract. It is not a complete FHIR validator, FHIR R4 profile conformance test, HL7 converter, terminology service, or OMOP transformation.
 - Human approval is a demonstration control, not a DHA operational authorization process.
-- PHI masking in the existing chart workflow is a teaching safeguard, not a guarantee of de-identification.
+- `file_safety_event` appends to an in-memory list that is lost when the process exits. The LangGraph approval step does not make that log durable. There is no incident-management integration, operational reporting feed, or enterprise audit trail. For production, integrate with an authenticated, durable incident-management or clinical safety-reporting system, with audit history and appropriate access controls.
+- Identifier masking in the chart workflow (`utils/phi.py`) is demonstration-level regex and roster matching of names, MRN-like numbers, dates of birth, phones, and emails. It is not HIPAA-compliant de-identification and not a production privacy control; unrecognized or unusually formatted identifiers can pass through.
 - This is not a production clinical system, complete DxP solution, or evidence of DHA/FedRAMP authorization.
 
 ## Existing workshop labs

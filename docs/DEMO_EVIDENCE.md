@@ -29,5 +29,7 @@ The default database is .local\partner_onboarding_checkpoints.sqlite3. It is loc
 
 ## What the evidence does not establish
 - The policy corpus is a small fictional Markdown corpus. Retrieval is deterministic lexical ranking, not vector/semantic retrieval, and policy text is not an authoritative DHA source.
+- Identifier masking in the chart workflow is demonstration-level regex and roster matching. It is not HIPAA-compliant de-identification and not a production privacy control.
+- Safety-event filing writes to an in-memory collection. It does not demonstrate durable incident history, reporting-system integration, or an enterprise audit trail. Production requires an authenticated incident-management or clinical safety-reporting system with audit history and access controls.
 - The checkpoint test proves recovery across two checkpointer/graph instances in one test process; the CLI procedure demonstrates the corresponding separate-process use. Do not claim multi-user concurrency, distributed persistence, high availability, or production database characteristics.
 - The comparison in docs/INTEGRATION_SEAM_COMPARISON.md is a qualitative architecture comparison, not a benchmark or measured LOC study.

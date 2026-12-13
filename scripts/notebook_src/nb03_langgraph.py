@@ -257,7 +257,7 @@ md("""
 md("""
 ## 5. Human approval before filing a safety event
 
-Filing a patient-safety report is a **side effect**, so a person must approve it. Three more pieces:
+Filing a patient-safety report is a **side effect**, so a person must approve it. In this lab, approval still only appends to an **in-memory** `SAFETY_EVENT_LOG` that is lost when the process exits — not a durable incident system. Three more pieces:
 
 1. `route_safety`: after `answer`, go to `human_review` if the answer flags a safety event, otherwise end.
 2. `human_review`: calls **`interrupt(payload)`**. The graph **stops**, saves its state, and returns the payload to the caller. When resumed, `interrupt()` returns the human's decision.

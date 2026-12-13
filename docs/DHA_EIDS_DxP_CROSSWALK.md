@@ -46,6 +46,8 @@ See docs/DEMO_EVIDENCE.md for the test inventory and two-process demonstration, 
 
 ## Boundaries and dependencies
 - All partner and patient identifiers and payloads are synthetic.
+- Chart-workflow identifier masking (`utils/phi.py`) is demonstration-level regex and roster matching. It is not HIPAA-compliant de-identification and not a production privacy control.
+- `file_safety_event` is an in-memory demo log. Events disappear when the process exits. Human approval does not create durable incident history or an enterprise audit trail. Production use requires an authenticated incident-management or clinical safety-reporting system with audit history and access controls.
 - Policy documents in policy_docs/ are fictional demonstration material, not DHA directives or Government-approved policy.
 - The validator is a narrow example contract, not a full FHIR validator or substitute for partner ICDs, API specifications, FHIR profiles, terminology rules, or Government-approved mappings.
 - The source solution concept identifies the Draft SOO (Attachment 1), architecture/interface inventory, ICDs/API specifications/FHIR profiles, operational SLAs, hosting/authorization boundary, clinical AI intended-use controls, and broker deployment decisions as dependencies for a complete solution design.

@@ -43,7 +43,7 @@ Labs 1–3 built and tuned a RAG chart assistant. This notebook turns it into an
 - separate short-term thread memory from durable memory that **never** holds patient data
 - evaluate an agent's **trajectory** (which tools it called), not just its final answer
 
-> 🧭 Written to be demoed by the facilitator and runnable by attendees. Everything is **synthetic / fictional**: no real patients, PHI, medications, or clinical guidance. `file_safety_event` writes to an in-memory list only.
+> 🧭 Written to be demoed by the facilitator and runnable by attendees. Everything is **synthetic / fictional**: no real patients, PHI, medications, or clinical guidance. `file_safety_event` writes to an in-memory list only; events vanish when the process exits. Production needs an authenticated, durable incident-management or clinical safety-reporting system with audit history and access controls.
 """),
 md("## 0. Setup"),
 code(SETUP),

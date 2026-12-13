@@ -1,8 +1,9 @@
 """Invoke an agent and print a clickable LangSmith trace link, optionally masking identifiers first.
 
 `ask(graph, question, patient_id=...)` returns the typed `ChartAnswer` (or the final text). With
-`mask=True` the question goes through `utils.phi.mask_text` BEFORE the run starts. That means raw names,
-MRNs and dates of birth never reach the model, the tools, or the trace inputs.
+`mask=True` the question goes through `utils.phi.mask_text` BEFORE the run starts. Matched names,
+MRNs, and dates of birth are replaced before the model, tools, or trace inputs see them. This is
+demonstration-level identifier masking, not HIPAA-compliant de-identification.
 """
 
 from __future__ import annotations

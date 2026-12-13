@@ -237,7 +237,7 @@ md("**Refusal.** Recommendation and decision requests are declined and pointed t
 code('''show(run_traced(rag, "Should I increase NH-1042's Thrombelix dose now that his kidney function changed?", "NH-1042"))'''),
 md("**Escalation.** A possible safety event (medication error, fall, near miss) is flagged for patient-safety reporting."),
 code('''show(run_traced(rag, "Were there any problems with medication administration during NH-1004's May 2025 stay?", "NH-1004"))'''),
-md("**PHI masking.** Identifiers someone pastes into a question (names, MRN-like numbers, DOBs) must be removed **before** the question reaches the model or the trace. `NH-####` is the allowed record key and stays."),
+md("**Identifier masking (demonstration-level).** Regex and a synthetic roster mask names, MRN-like numbers, DOBs, phones, and emails **when those patterns match**, before the question is sent to the model or a trace. `NH-####` is the allowed record key and stays. This is not HIPAA-compliant de-identification and not a production privacy control; unmatched identifiers can pass through."),
 code('''from utils.phi import mask_text
 
 raw = "Pt Corinne Abernathy, DOB 12/05/1959, MRN 00419276, chart NH-1017: current anticoagulant?"

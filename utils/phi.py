@@ -1,9 +1,14 @@
-"""Identifier detectors for PHI masking (synthetic teaching data).
+"""Demonstration-level identifier masking for synthetic teaching data.
+
+This is regex-plus-roster matching of names, MRN-like numbers, dates of birth, telephone
+numbers, and emails. It is a privacy-conscious application-design demo, not HIPAA-compliant
+de-identification and not a production privacy control. Unrecognized identifiers, unusual
+formatting, contextual identifiers, and other identifying details can escape detection.
 
 Policy (`data/policies/phi_handling_policy.md`):
-- `NH-####` is the allowed pseudonymous record key and is NOT masked.
-- Names, other MRN-like numbers, dates of birth, phone numbers and emails ARE masked before they reach
-  the model, any tool, or the trace.
+- `NH-####` is the allowed synthetic record key and is NOT masked.
+- Names, other MRN-like numbers, dates of birth, phone numbers and emails ARE masked when
+  the patterns match, before the text is sent to the model, a tool, or a trace.
 
 Each `detect_*` function has the `PIIMiddleware` detector signature: `str -> list[PIIMatch]`, so the same
 code powers both `mask_text()` (used at the app entry point, before tracing) and the agent middleware.
@@ -95,7 +100,10 @@ def find_identifiers(text: str) -> list[dict]:
 
 
 def mask_text(text: str) -> tuple[str, list[str]]:
-    """Replace identifiers with `[NAME]`, `[MRN]`, `[DOB]`, `[PHONE]`, `[EMAIL]`. Returns (masked, types)."""
+    """Replace matched identifiers with `[NAME]`, `[MRN]`, `[DOB]`, `[PHONE]`, `[EMAIL]`.
+
+    Demonstration-level only: unmatched identifiers are left in place. Returns (masked, types).
+    """
     matches = find_identifiers(text)
     out, last = [], 0
     for m in matches:

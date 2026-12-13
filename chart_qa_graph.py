@@ -10,8 +10,9 @@ finds, summarizes and cites what is in the record. It never makes clinical decis
 | Lab 3 · LangGraph | `build_workflow`: mask → classify → refuse / answer → safety review (interrupt) → file | `chart_qa_workflow` |
 | Optional | `build_deep_agent`: coordinator + per-source subagents | `chart_qa_deep_agent` |
 
-Safety: tools are pure-Python lookups over committed synthetic files. `file_safety_event` only appends to
-an in-memory list; it does not contact any real reporting system.
+Safety: tools are pure-Python lookups over committed synthetic files. `file_safety_event` appends to an
+in-memory list that is lost when the process exits. Human approval does not make that log durable. It is
+not an incident-management integration, enterprise audit trail, or production safety-reporting system.
 """
 
 from __future__ import annotations
@@ -154,14 +155,22 @@ def lookup_structured_record(
     return "\n".join(f"[source: fhir/{pid}.json#{r.get('id')}] {json.dumps(r)}" for r in rows)
 
 
+# Process-local demo log only. Entries disappear when this Python process exits.
 SAFETY_EVENT_LOG: list[dict] = []
 _event_ids = itertools.count(1)
 
 
 @tool
 def file_safety_event(patient_id: str, event_type: str, summary: str, source_doc_id: str) -> str:
-    """File a patient-safety event report (medication error, fall, near miss). REQUIRES HUMAN APPROVAL:
-    the run pauses until a reviewer approves, edits, or rejects. Synthetic: writes to an in-memory log only."""
+    """Append a synthetic patient-safety event to the in-memory demo log.
+
+    REQUIRES HUMAN APPROVAL: the run pauses until a reviewer approves, edits, or rejects.
+    Approval does not persist the event. This is not a durable incident history, operational
+    reporting-system integration, or enterprise audit trail.
+
+    For production, integrate with an authenticated, durable incident-management or clinical
+    safety-reporting system, with audit history and appropriate access controls.
+    """
     event = {
         "event_id": f"SE-{next(_event_ids):04d}",
         "patient_id": patient_id,

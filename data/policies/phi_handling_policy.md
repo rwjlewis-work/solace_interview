@@ -7,6 +7,13 @@ notice: "SYNTHETIC / FICTIONAL policy for the Northfield Health teaching lab. No
 
 # Chart Assistant: Identifier Handling Policy (Northfield Health, fictional)
 
+## Demonstration limit
+
+This policy describes demonstration-level identifier masking for synthetic teaching data. The
+implementation uses regular expressions plus a synthetic patient roster. It is not HIPAA-compliant
+de-identification and not a production privacy control. Unrecognized identifiers, unusual
+formatting, contextual identifiers, and other identifying details can escape detection.
+
 ## Allowed record key
 
 The `NH-####` patient ID is the pseudonymous record key that the assistant uses to scope retrieval. It may appear in questions, tool calls, and answers.
