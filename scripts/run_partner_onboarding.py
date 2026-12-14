@@ -1,4 +1,5 @@
 """Two-command local demo: persist a review interrupt, restart, then resume."""
+
 import argparse
 import json
 import os
@@ -16,14 +17,20 @@ def main():
     from langgraph.types import Command
     from partner_onboarding.workflow import build_onboarding_graph
 
-    parser = argparse.ArgumentParser(description="Local synthetic partner onboarding with durable human review")
+    parser = argparse.ArgumentParser(
+        description="Local synthetic partner onboarding with durable human review"
+    )
     parser.add_argument("--mode", choices=("start", "resume"), default="start")
-    parser.add_argument("--payload", default=str(ROOT / "examples" / "partner_payload_valid.json"))
+    parser.add_argument(
+        "--payload", default=str(ROOT / "examples" / "partner_payload_valid.json")
+    )
     parser.add_argument("--thread-id", help="Required for resume; printed by start")
     parser.add_argument("--decision", choices=("approve", "reject"))
     parser.add_argument("--reviewer", default="demo-reviewer")
     parser.add_argument("--comment", default="")
-    parser.add_argument("--db", default=str(ROOT / ".local" / "partner_onboarding_checkpoints.sqlite3"))
+    parser.add_argument(
+        "--db", default=str(ROOT / ".local" / "partner_onboarding_checkpoints.sqlite3")
+    )
     args = parser.parse_args()
 
     db_path = Path(args.db).resolve()
@@ -45,29 +52,43 @@ def main():
             print(f"CHECKPOINT_DB={db_path}")
             print("\n=== REVIEW PACKET ===")
             print(json.dumps(request, indent=2))
-            print("\nExit this process. Resume from a new process using the thread ID above.")
+            print(
+                "\nExit this process. Resume from a new process using the thread ID above."
+            )
             return 0
 
         snapshot = graph.get_state(config)
         if not snapshot or not snapshot.next:
-            raise RuntimeError("No pending workflow was found for this thread ID. Check the ID and checkpoint database.")
+            raise RuntimeError(
+                "No pending workflow was found for this thread ID. Check the ID and checkpoint database."
+            )
         decision = args.decision or input("Decision [approve/reject]: ").strip().lower()
         if decision not in {"approve", "reject"}:
             parser.error("A valid --decision (approve or reject) is required.")
         comment = args.comment or input("Review comment: ").strip()
-        state = graph.invoke(Command(resume={
-            "decision": decision,
-            "reviewer": args.reviewer,
-            "comment": comment,
-        }), config)
+        state = graph.invoke(
+            Command(
+                resume={
+                    "decision": decision,
+                    "reviewer": args.reviewer,
+                    "comment": comment,
+                }
+            ),
+            config,
+        )
 
     print("\n=== FINAL OUTCOME ===")
-    print(json.dumps({
-        "validation": state["validation"],
-        "policy_matches": state["policy_matches"],
-        "review": state["review"],
-        "outcome": state["outcome"],
-    }, indent=2))
+    print(
+        json.dumps(
+            {
+                "validation": state["validation"],
+                "policy_matches": state["policy_matches"],
+                "review": state["review"],
+                "outcome": state["outcome"],
+            },
+            indent=2,
+        )
+    )
     return 0
 
 

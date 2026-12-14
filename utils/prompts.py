@@ -73,7 +73,11 @@ def dataset_url(name: str) -> str:
     workspace-scoped datasets index so the link still opens the right place.
     """
     workspace = os.getenv("LANGSMITH_WORKSPACE_ID")
-    index = f"{SMITH_UI_BASE}/o/{workspace}/datasets" if workspace else f"{SMITH_UI_BASE}/datasets"
+    index = (
+        f"{SMITH_UI_BASE}/o/{workspace}/datasets"
+        if workspace
+        else f"{SMITH_UI_BASE}/datasets"
+    )
     if not os.getenv("LANGSMITH_API_KEY"):
         return index
     try:

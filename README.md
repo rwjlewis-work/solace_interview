@@ -79,12 +79,17 @@ The default checkpoint database is .local\partner_onboarding_checkpoints.sqlite3
 Run tests:
     .venv\Scripts\python.exe -m unittest discover -s tests -v
 
+The same gate CI uses, after installing the `dev` extras:
+    .venv\Scripts\python.exe -m ruff format --check .
+    .venv\Scripts\python.exe -m ruff check .
+    .venv\Scripts\python.exe -m mypy chart_qa_graph.py data evals partner_onboarding scripts tests utils
+
 Expected outcomes:
 - Valid payload + approve: APPROVED_FOR_DEMO_ONBOARDING
 - Invalid payload + approve: RETURNED_FOR_CORRECTION
 - Valid payload + reject: REJECTED_BY_REVIEWER
 
-The tests cover deterministic partner validation, retrieved policy passages and source citations, approval/rejection, the non-bypassable validation rule, and recovery after reopening the SQLite checkpointer, plus chart-Q&A patient-context enforcement, entry masking on exposed graphs, vector-index fingerprinting after source edits, safety-event approve/reject with a stubbed workflow, and a Studio smoke that compiles all four `langgraph.json` graphs with a stub model. A live Studio test loads the real Ollama and deep-agent exports when those packages are installed and Ollama is reachable; it is skipped in CI. No test result is claimed until the suite is executed. The GitHub Actions workflow installs the slim deterministic dependencies and runs `python -m unittest discover -s tests -v`; it does not start Ollama or Chroma. Windows 11 installation, live Ollama answers, Chroma persistence, and Studio UI are covered by `windows_smoke.bat` on a workstation, not by CI.
+The tests cover deterministic partner validation, retrieved policy passages and source citations, approval/rejection, the non-bypassable validation rule, and recovery after reopening the SQLite checkpointer, plus chart-Q&A patient-context enforcement, entry masking on exposed graphs, vector-index fingerprinting after source edits, safety-event approve/reject with a stubbed workflow, and a Studio smoke that compiles all four `langgraph.json` graphs with a stub model. A live Studio test loads the real Ollama and deep-agent exports when those packages are installed and Ollama is reachable; it is skipped in CI. No test result is claimed until the suite is executed. The GitHub Actions workflow installs the slim deterministic dependencies, checks `ruff format` and `ruff check` on the Python sources, runs `mypy` on the application modules, and runs `python -m unittest discover -s tests -v`; it does not start Ollama or Chroma. Workshop notebooks stay outside that Ruff/mypy gate. Windows 11 installation, live Ollama answers, Chroma persistence, and Studio UI are covered by `windows_smoke.bat` on a workstation, not by CI.
 
 ## Architecture
     Windows 11 workstation

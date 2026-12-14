@@ -53,7 +53,9 @@ def load_env():
 def quiet_known_warnings():
     import warnings
 
-    warnings.filterwarnings("ignore", message=r".*PydanticSerializationUnexpectedValue.*")
+    warnings.filterwarnings(
+        "ignore", message=r".*PydanticSerializationUnexpectedValue.*"
+    )
     warnings.filterwarnings("ignore", message=r".*Pydantic serializer warnings.*")
     warnings.filterwarnings("ignore", category=UserWarning, module=r"pydantic.*")
 
@@ -67,9 +69,13 @@ def init_lab(*, require_langsmith=False, quiet=False):
 
     tracing = os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
     if require_langsmith and not os.getenv("LANGSMITH_API_KEY"):
-        raise RuntimeError("This optional operation needs LANGSMITH_API_KEY; local execution does not.")
+        raise RuntimeError(
+            "This optional operation needs LANGSMITH_API_KEY; local execution does not."
+        )
     if tracing and not os.getenv("LANGSMITH_API_KEY"):
-        raise RuntimeError("Tracing is enabled but LANGSMITH_API_KEY is missing. Set LANGSMITH_TRACING=false.")
+        raise RuntimeError(
+            "Tracing is enabled but LANGSMITH_API_KEY is missing. Set LANGSMITH_TRACING=false."
+        )
     info = {
         "runtime": "local Ollama",
         "tracing": "LangSmith opt-in" if tracing else "disabled (local)",

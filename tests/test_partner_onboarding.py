@@ -8,7 +8,11 @@ os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
-from partner_onboarding.workflow import build_onboarding_graph, retrieve_policies, validate_payload
+from partner_onboarding.workflow import (
+    build_onboarding_graph,
+    retrieve_policies,
+    validate_payload,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,17 +31,27 @@ class ValidationTests(unittest.TestCase):
         result = validate_payload(sample("partner_payload_invalid.json"))
         codes = {item["code"] for item in result["findings"]}
         self.assertFalse(result["valid"])
-        self.assertTrue({"REFERENCE_INVALID", "DATETIME_INVALID", "CODING_INCOMPLETE"}.issubset(codes))
+        self.assertTrue(
+            {"REFERENCE_INVALID", "DATETIME_INVALID", "CODING_INCOMPLETE"}.issubset(
+                codes
+            )
+        )
 
     def test_missing_required_field(self):
         payload = sample("partner_payload_valid.json")
         del payload["submission_id"]
-        self.assertIn("REQUIRED_FIELD_MISSING", {x["code"] for x in validate_payload(payload)["findings"]})
+        self.assertIn(
+            "REQUIRED_FIELD_MISSING",
+            {x["code"] for x in validate_payload(payload)["findings"]},
+        )
 
     def test_unsupported_resource_type(self):
         payload = sample("partner_payload_valid.json")
         payload["resource_type"] = "MedicationRequest"
-        self.assertIn("RESOURCE_TYPE_UNSUPPORTED", {x["code"] for x in validate_payload(payload)["findings"]})
+        self.assertIn(
+            "RESOURCE_TYPE_UNSUPPORTED",
+            {x["code"] for x in validate_payload(payload)["findings"]},
+        )
 
     def test_non_object_payload(self):
         result = validate_payload([])
@@ -55,7 +69,10 @@ class ValidationTests(unittest.TestCase):
         payload["subject"] = None
         result = validate_payload(payload)
         self.assertFalse(result["valid"])
-        self.assertTrue({"FIELD_INVALID", "REFERENCE_INVALID"} & {x["code"] for x in result["findings"]})
+        self.assertTrue(
+            {"FIELD_INVALID", "REFERENCE_INVALID"}
+            & {x["code"] for x in result["findings"]}
+        )
 
     def test_subject_must_be_an_object(self):
         payload = sample("partner_payload_valid.json")
@@ -69,59 +86,103 @@ class ValidationTests(unittest.TestCase):
     def test_null_effective_datetime_is_rejected(self):
         payload = sample("partner_payload_valid.json")
         payload["effectiveDateTime"] = None
-        self.assertIn("DATETIME_INVALID", {x["code"] for x in validate_payload(payload)["findings"]})
+        self.assertIn(
+            "DATETIME_INVALID",
+            {x["code"] for x in validate_payload(payload)["findings"]},
+        )
 
     def test_invalid_timestamp_after_date_prefix_is_rejected(self):
         payload = sample("partner_payload_valid.json")
         payload["effectiveDateTime"] = "2026-12-01T99:99:99Z"
-        self.assertIn("DATETIME_INVALID", {x["code"] for x in validate_payload(payload)["findings"]})
+        self.assertIn(
+            "DATETIME_INVALID",
+            {x["code"] for x in validate_payload(payload)["findings"]},
+        )
 
     def test_integer_coding_system_or_code_is_rejected(self):
         payload = sample("partner_payload_valid.json")
         payload["code"] = {"coding": [{"system": 123, "code": 456}]}
-        self.assertIn("CODING_INCOMPLETE", {x["code"] for x in validate_payload(payload)["findings"]})
+        self.assertIn(
+            "CODING_INCOMPLETE",
+            {x["code"] for x in validate_payload(payload)["findings"]},
+        )
 
     def test_empty_coding_list_is_rejected(self):
         payload = sample("partner_payload_valid.json")
         payload["code"] = {"coding": []}
-        self.assertIn("CODING_MISSING", {x["code"] for x in validate_payload(payload)["findings"]})
+        self.assertIn(
+            "CODING_MISSING", {x["code"] for x in validate_payload(payload)["findings"]}
+        )
 
     def test_non_object_coding_entry_is_rejected(self):
         payload = sample("partner_payload_valid.json")
         payload["code"] = {"coding": ["not-an-object"]}
-        self.assertIn("CODING_INCOMPLETE", {x["code"] for x in validate_payload(payload)["findings"]})
+        self.assertIn(
+            "CODING_INCOMPLETE",
+            {x["code"] for x in validate_payload(payload)["findings"]},
+        )
 
 
 class PolicyTests(unittest.TestCase):
     def test_exception_retrieval_returns_actual_cited_policy_passage(self):
-        matches = retrieve_policies([{"code": "DATETIME_INVALID", "field": "effectiveDateTime", "message": "invalid date"}])
+        matches = retrieve_policies(
+            [
+                {
+                    "code": "DATETIME_INVALID",
+                    "field": "effectiveDateTime",
+                    "message": "invalid date",
+                }
+            ]
+        )
         self.assertTrue(matches)
-        self.assertTrue(any("data_quality_exception_handling.md" == x["source"] for x in matches))
-        match = next(x for x in matches if x["source"] == "data_quality_exception_handling.md")
+        self.assertTrue(
+            any("data_quality_exception_handling.md" == x["source"] for x in matches)
+        )
+        match = next(
+            x for x in matches if x["source"] == "data_quality_exception_handling.md"
+        )
         self.assertIn("invalid calendar dates", match["text"])
         self.assertIn("#", match["citation"])
 
     def test_clean_submission_retrieves_synthetic_data_policy(self):
         matches = retrieve_policies([])
-        self.assertTrue(any(x["source"] == "synthetic_data_and_review.md" for x in matches))
+        self.assertTrue(
+            any(x["source"] == "synthetic_data_and_review.md" for x in matches)
+        )
 
     def test_retrieval_is_ranked_by_query_terms(self):
-        matches = retrieve_policies([{"code": "RESOURCE_TYPE_UNSUPPORTED", "field": "resource_type", "message": "unsupported resource type"}])
+        matches = retrieve_policies(
+            [
+                {
+                    "code": "RESOURCE_TYPE_UNSUPPORTED",
+                    "field": "resource_type",
+                    "message": "unsupported resource type",
+                }
+            ]
+        )
         self.assertEqual("data_quality_exception_handling.md", matches[0]["source"])
 
     def test_policy_corpus_is_cached(self):
-        from partner_onboarding.workflow import DEFAULT_POLICY_DIR, _cached_policy_sections
+        from partner_onboarding.workflow import (
+            DEFAULT_POLICY_DIR,
+            _cached_policy_sections,
+        )
+
         first = _cached_policy_sections(DEFAULT_POLICY_DIR)
         second = _cached_policy_sections(DEFAULT_POLICY_DIR)
         self.assertIs(first, second)
         self.assertTrue(first)
 
     def test_zero_overlap_returns_explicit_no_relevant_policy(self):
-        matches = retrieve_policies([{
-            "code": "XYZXYZXYZ",
-            "field": "qqqqqq",
-            "message": "zzzzzzzzzzzz",
-        }])
+        matches = retrieve_policies(
+            [
+                {
+                    "code": "XYZXYZXYZ",
+                    "field": "qqqqqq",
+                    "message": "zzzzzzzzzzzz",
+                }
+            ]
+        )
         self.assertEqual(1, len(matches))
         self.assertEqual(0, matches[0]["score"])
         self.assertIn("no relevant policy", matches[0]["text"].lower())
@@ -138,7 +199,16 @@ class GraphTests(unittest.TestCase):
                 config = {"configurable": {"thread_id": "test-" + decision}}
                 paused = graph.invoke({"payload": payload}, config)
                 self.assertTrue(paused.get("__interrupt__"))
-                return graph.invoke(Command(resume={"decision": decision, "reviewer": "test-reviewer", "comment": "automated test"}), config)
+                return graph.invoke(
+                    Command(
+                        resume={
+                            "decision": decision,
+                            "reviewer": "test-reviewer",
+                            "comment": "automated test",
+                        }
+                    ),
+                    config,
+                )
 
     def test_valid_payload_approved(self):
         state = self.run_review(sample("partner_payload_valid.json"), "approve")
@@ -169,7 +239,9 @@ class GraphTests(unittest.TestCase):
             config = {"configurable": {"thread_id": "restart-proof-001"}}
             with SqliteSaver.from_conn_string(db) as first_saver:
                 first_graph = build_onboarding_graph(first_saver)
-                paused = first_graph.invoke({"payload": sample("partner_payload_valid.json")}, config)
+                paused = first_graph.invoke(
+                    {"payload": sample("partner_payload_valid.json")}, config
+                )
                 self.assertTrue(paused.get("__interrupt__"))
                 self.assertTrue(Path(db).exists())
             # A new saver and graph instance simulate a separate process after restart.
@@ -177,8 +249,19 @@ class GraphTests(unittest.TestCase):
                 second_graph = build_onboarding_graph(second_saver)
                 snapshot = second_graph.get_state(config)
                 self.assertTrue(snapshot.next)
-                resumed = second_graph.invoke(Command(resume={"decision": "approve", "reviewer": "restart-reviewer", "comment": "resumed after restart"}), config)
-                self.assertEqual("APPROVED_FOR_DEMO_ONBOARDING", resumed["outcome"]["status"])
+                resumed = second_graph.invoke(
+                    Command(
+                        resume={
+                            "decision": "approve",
+                            "reviewer": "restart-reviewer",
+                            "comment": "resumed after restart",
+                        }
+                    ),
+                    config,
+                )
+                self.assertEqual(
+                    "APPROVED_FOR_DEMO_ONBOARDING", resumed["outcome"]["status"]
+                )
                 self.assertEqual("restart-reviewer", resumed["outcome"]["reviewer"])
 
 

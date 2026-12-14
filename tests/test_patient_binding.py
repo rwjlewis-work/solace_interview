@@ -48,27 +48,37 @@ class ScopedPatientIdTests(unittest.TestCase):
 class ToolBindingTests(unittest.TestCase):
     def test_search_fails_closed_without_session_patient(self):
         search = make_search_tool(IMPROVED_V1)
-        out = search.func("current anticoagulant", patient_id="NH-1028", runtime=_runtime(None))
+        out = search.func(
+            "current anticoagulant", patient_id="NH-1028", runtime=_runtime(None)
+        )
         self.assertIn("Refusing to query another chart", out)
 
     def test_search_binds_to_session_patient_not_tool_argument(self):
         search = make_search_tool(IMPROVED_V1)
         with patch("chart_qa_graph.retrieve", return_value=[]) as retrieve:
             with patch("chart_qa_graph.format_docs", return_value="ok"):
-                out = search.func("anticoagulant", patient_id="NH-1028", runtime=_runtime("NH-1042"))
+                out = search.func(
+                    "anticoagulant", patient_id="NH-1028", runtime=_runtime("NH-1042")
+                )
         self.assertEqual("ok", out)
         self.assertEqual("NH-1042", retrieve.call_args.args[1])
         retrieve.assert_called_once()
 
     def test_lookup_fails_closed_without_session_patient(self):
         out = lookup_structured_record.func(
-            "NH-1028", "MedicationStatement", contains="Thrombelix", runtime=_runtime(None)
+            "NH-1028",
+            "MedicationStatement",
+            contains="Thrombelix",
+            runtime=_runtime(None),
         )
         self.assertIn("Refusing to query another chart", out)
 
     def test_lookup_uses_session_patient_not_tool_argument(self):
         out = lookup_structured_record.func(
-            "NH-1028", "MedicationStatement", contains="Thrombelix", runtime=_runtime("NH-1042")
+            "NH-1028",
+            "MedicationStatement",
+            contains="Thrombelix",
+            runtime=_runtime("NH-1042"),
         )
         self.assertIn("NH-1042", out)
         self.assertIn("Thrombelix", out)
@@ -76,7 +86,10 @@ class ToolBindingTests(unittest.TestCase):
 
     def test_lookup_does_not_return_another_patients_record(self):
         out = lookup_structured_record.func(
-            "NH-1042", "MedicationStatement", contains="Thrombelix", runtime=_runtime("NH-1028")
+            "NH-1042",
+            "MedicationStatement",
+            contains="Thrombelix",
+            runtime=_runtime("NH-1028"),
         )
         self.assertIn("No MedicationStatement entries for NH-1028", out)
         self.assertNotIn("fhir/NH-1042", out)
@@ -85,7 +98,9 @@ class ToolBindingTests(unittest.TestCase):
 
 class SessionIdentityTests(unittest.TestCase):
     def test_host_runtime_wins_over_graph_input(self):
-        pid = resolve_session_patient(runtime=_runtime("NH-1042"), graph_patient_id="NH-1028")
+        pid = resolve_session_patient(
+            runtime=_runtime("NH-1042"), graph_patient_id="NH-1028"
+        )
         self.assertEqual("NH-1042", pid)
 
     def test_host_context_wins_over_graph_input(self):
@@ -105,7 +120,9 @@ class SessionIdentityTests(unittest.TestCase):
 
     def test_graph_input_is_demo_standin_when_allowed(self):
         with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "1"}):
-            self.assertEqual("NH-1042", resolve_session_patient(graph_patient_id="NH-1042"))
+            self.assertEqual(
+                "NH-1042", resolve_session_patient(graph_patient_id="NH-1042")
+            )
 
     def test_graph_input_is_not_identity_when_host_slot_required(self):
         with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "0"}):
@@ -127,7 +144,9 @@ class SessionIdentityTests(unittest.TestCase):
 
     def test_host_patient_id_ignores_graph_input_and_configurable(self):
         self.assertIsNone(host_patient_id(config={"configurable": {"thread_id": "t"}}))
-        self.assertIsNone(host_patient_id(config={"configurable": {"patient_id": "NH-1042"}}))
+        self.assertIsNone(
+            host_patient_id(config={"configurable": {"patient_id": "NH-1042"}})
+        )
         self.assertEqual("NH-1042", host_patient_id(runtime=_runtime("NH-1042")))
 
 
@@ -172,7 +191,9 @@ class WorkflowSessionTests(unittest.TestCase):
                 }
 
         with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "0"}):
-            graph = build_workflow(agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver())
+            graph = build_workflow(
+                agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver()
+            )
             graph.invoke(
                 {"question": "current anticoagulant?", "patient_id": "NH-1028"},
                 {"configurable": {"thread_id": "host-slot", "patient_id": "NH-1028"}},
@@ -185,7 +206,13 @@ class WorkflowSessionTests(unittest.TestCase):
         from langgraph.checkpoint.memory import InMemorySaver
         from langgraph.types import Command
 
-        from chart_qa_graph import SAFETY_EVENT_LOG, ChartAnswer, Citation, Intent, build_workflow
+        from chart_qa_graph import (
+            SAFETY_EVENT_LOG,
+            ChartAnswer,
+            Citation,
+            Intent,
+            build_workflow,
+        )
 
         class StubModel:
             def with_structured_output(self, schema):
@@ -214,17 +241,28 @@ class WorkflowSessionTests(unittest.TestCase):
                     ),
                 }
 
-        graph = build_workflow(agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver())
-        config = {"configurable": {"thread_id": "host-file-event", "patient_id": "NH-1028"}}
+        graph = build_workflow(
+            agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver()
+        )
+        config = {
+            "configurable": {"thread_id": "host-file-event", "patient_id": "NH-1028"}
+        }
         paused = graph.invoke(
-            {"question": "Were there medication administration problems?", "patient_id": "NH-1028"},
+            {
+                "question": "Were there medication administration problems?",
+                "patient_id": "NH-1028",
+            },
             config,
             context={"patient_id": "NH-1042"},
         )
         self.assertTrue(paused.get("__interrupt__"))
         payload = paused["__interrupt__"][0].value
         self.assertEqual("NH-1042", payload["patient_id"])
-        done = graph.invoke(Command(resume={"type": "approve"}), config, context={"patient_id": "NH-1042"})
+        done = graph.invoke(
+            Command(resume={"type": "approve"}),
+            config,
+            context={"patient_id": "NH-1042"},
+        )
         self.assertIn("file_event", done["path"])
         self.assertEqual(1, len(SAFETY_EVENT_LOG))
         self.assertEqual("NH-1042", SAFETY_EVENT_LOG[0]["patient_id"])
@@ -235,7 +273,13 @@ class WorkflowSessionTests(unittest.TestCase):
         from langgraph.checkpoint.memory import InMemorySaver
         from langgraph.types import Command
 
-        from chart_qa_graph import SAFETY_EVENT_LOG, ChartAnswer, Citation, Intent, build_workflow
+        from chart_qa_graph import (
+            SAFETY_EVENT_LOG,
+            ChartAnswer,
+            Citation,
+            Intent,
+            build_workflow,
+        )
 
         class StubModel:
             def with_structured_output(self, schema):
@@ -265,10 +309,15 @@ class WorkflowSessionTests(unittest.TestCase):
                 }
 
         with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "0"}):
-            graph = build_workflow(agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver())
+            graph = build_workflow(
+                agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver()
+            )
             config = {"configurable": {"thread_id": "host-context-only"}}
             paused = graph.invoke(
-                {"question": "Were there medication administration problems?", "patient_id": None},
+                {
+                    "question": "Were there medication administration problems?",
+                    "patient_id": None,
+                },
                 config,
                 context={"patient_id": "NH-1042"},
             )
@@ -299,7 +348,9 @@ class MissingSessionPatientTests(unittest.TestCase):
     def test_rag_graph_does_not_retrieve_without_session_patient(self):
         class StubModel:
             def with_structured_output(self, schema):
-                raise AssertionError("generation must not run without a session patient")
+                raise AssertionError(
+                    "generation must not run without a session patient"
+                )
 
         with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "0"}):
             with patch("chart_qa_graph.rag_retrieve") as retrieve_fn:
@@ -328,10 +379,14 @@ class MissingSessionPatientTests(unittest.TestCase):
 
         class StubAgent:
             def invoke(self, payload, context=None, config=None):
-                raise AssertionError("agent retrieval must not run without a session patient")
+                raise AssertionError(
+                    "agent retrieval must not run without a session patient"
+                )
 
         with patch.dict(os.environ, {"LABS_TRUST_GRAPH_PATIENT_INPUT": "0"}):
-            graph = build_workflow(agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver())
+            graph = build_workflow(
+                agent=StubAgent(), model=StubModel(), checkpointer=InMemorySaver()
+            )
             out = graph.invoke(
                 {"question": "current anticoagulant?", "patient_id": "NH-1042"},
                 {"configurable": {"thread_id": "wf-no-host"}},
@@ -408,7 +463,11 @@ class MissingSessionPatientTests(unittest.TestCase):
 
         self.assertTrue(seen.get("ran"))
         context = seen.get("context")
-        patient_id = context.get("patient_id") if isinstance(context, dict) else getattr(context, "patient_id", None)
+        patient_id = (
+            context.get("patient_id")
+            if isinstance(context, dict)
+            else getattr(context, "patient_id", None)
+        )
         self.assertEqual("NH-1042", patient_id)
         tool_out = seen.get("tool") or ""
         self.assertIn("NH-1042", tool_out)

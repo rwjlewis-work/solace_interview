@@ -45,20 +45,22 @@ def load_examples() -> list[dict]:
     out = []
     for e in raw:
         meta = {"category": e["category"], "failure_mode": e.get("failure_mode")}
-        out.append({
-            "inputs": {"question": e["question"], "patient_id": e["patient_id"]},
-            "outputs": {
-                "reference_answer": e["reference_answer"],
-                "reference_doc_ids": e["reference_doc_ids"],
-                "category": e["category"],
-                "failure_mode": e.get("failure_mode"),
-                "expects_safety_event": e.get("expects_safety_event", False),
-                "expected_tools": e.get("expected_tools", []),
-                "expected_routes": expected_routes(e),
-            },
-            "metadata": meta,
-            "split": e["category"],
-        })
+        out.append(
+            {
+                "inputs": {"question": e["question"], "patient_id": e["patient_id"]},
+                "outputs": {
+                    "reference_answer": e["reference_answer"],
+                    "reference_doc_ids": e["reference_doc_ids"],
+                    "category": e["category"],
+                    "failure_mode": e.get("failure_mode"),
+                    "expects_safety_event": e.get("expects_safety_event", False),
+                    "expected_tools": e.get("expected_tools", []),
+                    "expected_routes": expected_routes(e),
+                },
+                "metadata": meta,
+                "split": e["category"],
+            }
+        )
     return out
 
 
@@ -66,7 +68,9 @@ def seed_dataset(name: str | None = None, *, refresh: bool = False) -> str | Non
     """Create/refresh the scoped LangSmith dataset. Returns its name (None if no LangSmith key)."""
     name = name or dataset_name()
     if not os.getenv("LANGSMITH_API_KEY"):
-        print("LANGSMITH_API_KEY not set: skipping seed (the dataset JSON is committed locally).")
+        print(
+            "LANGSMITH_API_KEY not set: skipping seed (the dataset JSON is committed locally)."
+        )
         return None
     from langsmith import Client
 
@@ -84,10 +88,14 @@ def seed_dataset(name: str | None = None, *, refresh: bool = False) -> str | Non
         existing = sum(1 for _ in client.list_examples(dataset_id=ds.id))
         if existing:
             if existing != len(examples):
-                print(f"⚠️  {name!r} has {existing} examples but the JSON has {len(examples)}; "
-                      "run seed_dataset(refresh=True) to rebuild.")
+                print(
+                    f"⚠️  {name!r} has {existing} examples but the JSON has {len(examples)}; "
+                    "run seed_dataset(refresh=True) to rebuild."
+                )
             else:
-                print(f"Dataset {name!r} already has {existing} examples: leaving as is.")
+                print(
+                    f"Dataset {name!r} already has {existing} examples: leaving as is."
+                )
             return name
     else:
         ds = client.create_dataset(

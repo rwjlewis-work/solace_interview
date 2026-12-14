@@ -21,8 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = Path(__file__).resolve().parent / "notebook_src"
 sys.path.insert(0, str(SRC))
 
-KERNEL = {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
-          "language_info": {"name": "python", "version": "3.11"}}
+KERNEL = {
+    "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+    "language_info": {"name": "python", "version": "3.11"},
+}
 
 
 def _cell(spec, solution: bool):
@@ -35,15 +37,23 @@ def _cell(spec, solution: bool):
 
 # The workshop day (milestones 1-4) plus the optional / Day 2 notebooks.
 NOTEBOOKS = [
-    "nb00_setup_check", "nb01_build_rag", "nb02_agent", "nb03_langgraph", "nb04_evaluate",
-    "nbopt1_improve_retrieval", "nbopt2_deep_agent", "nbopt3_observe",
+    "nb00_setup_check",
+    "nb01_build_rag",
+    "nb02_agent",
+    "nb03_langgraph",
+    "nb04_evaluate",
+    "nbopt1_improve_retrieval",
+    "nbopt2_deep_agent",
+    "nbopt3_observe",
 ]
 
 
 def build(module_name: str) -> None:
     mod = importlib.import_module(module_name)
     for folder, solution in (("notebooks", False), ("solutions", True)):
-        nb = new_notebook(cells=[_cell(c, solution) for c in mod.CELLS], metadata=KERNEL)
+        nb = new_notebook(
+            cells=[_cell(c, solution) for c in mod.CELLS], metadata=KERNEL
+        )
         out = ROOT / folder / mod.FILENAME
         out.parent.mkdir(parents=True, exist_ok=True)
         nbformat.write(nb, out)

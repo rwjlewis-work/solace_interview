@@ -27,11 +27,16 @@ def hub_repo() -> str:
 
 def local_agent_context() -> dict[str, str]:
     """`agent_context/` as {"AGENTS.md": ..., "skills/<name>/SKILL.md": ...}."""
-    return {p.relative_to(AGENT_CONTEXT_DIR).as_posix(): p.read_text()
-            for p in sorted(AGENT_CONTEXT_DIR.rglob("*")) if p.is_file()}
+    return {
+        p.relative_to(AGENT_CONTEXT_DIR).as_posix(): p.read_text()
+        for p in sorted(AGENT_CONTEXT_DIR.rglob("*"))
+        if p.is_file()
+    }
 
 
-def publish_agent_context(files: dict[str, str] | None = None, *, description: str | None = None) -> str | None:
+def publish_agent_context(
+    files: dict[str, str] | None = None, *, description: str | None = None
+) -> str | None:
     """Push files to your Context Hub repo as ONE new commit. Returns the commit URL (None if unavailable)."""
     from langsmith import Client
     from langsmith.schemas import FileEntry
@@ -40,11 +45,17 @@ def publish_agent_context(files: dict[str, str] | None = None, *, description: s
     try:
         return Client().push_agent(
             hub_repo(),
-            files={path: FileEntry(type="file", content=content) for path, content in files.items()},
-            description=description or "SYNTHETIC Northfield Health chart deep agent: team conventions + skills",
+            files={
+                path: FileEntry(type="file", content=content)
+                for path, content in files.items()
+            },
+            description=description
+            or "SYNTHETIC Northfield Health chart deep agent: team conventions + skills",
         )
     except Exception as exc:  # noqa: BLE001: the lab continues with local files
-        print(f"Context Hub unavailable ({type(exc).__name__}: {str(exc)[:120]}); using local agent_context/ instead.")
+        print(
+            f"Context Hub unavailable ({type(exc).__name__}: {str(exc)[:120]}); using local agent_context/ instead."
+        )
         return None
 
 
@@ -57,7 +68,9 @@ def pull_agent_context(version: str | None = None) -> tuple[str | None, dict[str
         ctx = Client().pull_agent(hub_repo(), version=version)
     except Exception:  # noqa: BLE001
         return None, {}
-    return ctx.commit_hash, {p: e.content for p, e in ctx.files.items() if isinstance(e, FileEntry)}
+    return ctx.commit_hash, {
+        p: e.content for p, e in ctx.files.items() if isinstance(e, FileEntry)
+    }
 
 
 def context_backend(published: bool):
@@ -81,11 +94,15 @@ def start_sandbox(idle_ttl_seconds: int = 1800):
         from langsmith.sandbox import SandboxClient
 
         sb = SandboxClient().create_sandbox(
-            snapshot_name=SANDBOX_SNAPSHOT, name=f"{scoped('chart-qa')}-{uuid.uuid4().hex[:6]}",
-            timeout=180, idle_ttl_seconds=idle_ttl_seconds,
+            snapshot_name=SANDBOX_SNAPSHOT,
+            name=f"{scoped('chart-qa')}-{uuid.uuid4().hex[:6]}",
+            timeout=180,
+            idle_ttl_seconds=idle_ttl_seconds,
         )
     except Exception as exc:  # noqa: BLE001
-        print(f"LangSmith Sandboxes unavailable ({type(exc).__name__}: {str(exc)[:120]}); continuing without `execute`.")
+        print(
+            f"LangSmith Sandboxes unavailable ({type(exc).__name__}: {str(exc)[:120]}); continuing without `execute`."
+        )
         return None
     backend = LangSmithSandbox(sb)
     backend.execute("mkdir -p /work")
@@ -102,7 +119,9 @@ def stop_sandbox(backend) -> None:
         SandboxClient().delete_sandbox(backend.id)
         print(f"deleted sandbox {backend.id}")
     except Exception as exc:  # noqa: BLE001
-        print(f"(could not delete {backend.id}: {type(exc).__name__}; it expires when idle)")
+        print(
+            f"(could not delete {backend.id}: {type(exc).__name__}; it expires when idle)"
+        )
 
 
 @contextlib.contextmanager
@@ -115,7 +134,9 @@ def managed_sandbox(timeout: int = 180):
         cm = SandboxClient().sandbox(snapshot_name=SANDBOX_SNAPSHOT, timeout=timeout)
         sb = cm.__enter__()
     except Exception as exc:  # noqa: BLE001
-        print(f"LangSmith Sandboxes unavailable ({type(exc).__name__}: {str(exc)[:120]}); continuing without `execute`.")
+        print(
+            f"LangSmith Sandboxes unavailable ({type(exc).__name__}: {str(exc)[:120]}); continuing without `execute`."
+        )
         yield None
         return
     try:
@@ -126,5 +147,12 @@ def managed_sandbox(timeout: int = 180):
         cm.__exit__(None, None, None)
 
 
-__all__ = ["AGENT_CONTEXT_DIR", "context_backend", "hub_repo", "local_agent_context", "managed_sandbox",
-           "publish_agent_context", "pull_agent_context"]
+__all__ = [
+    "AGENT_CONTEXT_DIR",
+    "context_backend",
+    "hub_repo",
+    "local_agent_context",
+    "managed_sandbox",
+    "publish_agent_context",
+    "pull_agent_context",
+]

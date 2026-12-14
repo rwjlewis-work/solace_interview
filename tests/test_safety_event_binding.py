@@ -65,12 +65,14 @@ class SafetyEventBindingTests(unittest.TestCase):
         self.assertEqual([], SAFETY_EVENT_LOG)
 
     def test_direct_invoke_without_runtime_still_files_roster_patient(self):
-        receipt = file_safety_event.invoke({
-            "patient_id": "NH-1004",
-            "event_type": "possible patient-safety event",
-            "summary": "demo",
-            "source_doc_id": "NH-1004-04-nursing-note",
-        })
+        receipt = file_safety_event.invoke(
+            {
+                "patient_id": "NH-1004",
+                "event_type": "possible patient-safety event",
+                "summary": "demo",
+                "source_doc_id": "NH-1004-04-nursing-note",
+            }
+        )
         self.assertIn("Filed synthetic", receipt)
         self.assertEqual(1, len(SAFETY_EVENT_LOG))
         self.assertEqual("NH-1004", SAFETY_EVENT_LOG[0]["patient_id"])
@@ -94,12 +96,19 @@ class EntryMaskingSessionContextTests(unittest.TestCase):
         builder.add_edge("inner", END)
         wrapped = with_entry_masking(builder.compile(), name="chart_qa_deep_agent")
         wrapped.invoke(
-            {"messages": [{"role": "user", "content": "file the safety event"}], "patient_id": "NH-1042"},
+            {
+                "messages": [{"role": "user", "content": "file the safety event"}],
+                "patient_id": "NH-1042",
+            },
             {"configurable": {"thread_id": "deep-session-context"}},
             context={"patient_id": "NH-1042"},
         )
         context = seen["context"]
-        patient_id = context.get("patient_id") if isinstance(context, dict) else getattr(context, "patient_id", None)
+        patient_id = (
+            context.get("patient_id")
+            if isinstance(context, dict)
+            else getattr(context, "patient_id", None)
+        )
         self.assertEqual("NH-1042", patient_id)
 
     def test_wrapper_host_context_wins_over_graph_patient_id(self):
@@ -119,12 +128,19 @@ class EntryMaskingSessionContextTests(unittest.TestCase):
         builder.add_edge("inner", END)
         wrapped = with_entry_masking(builder.compile(), name="chart_qa_agent_hitl")
         wrapped.invoke(
-            {"messages": [{"role": "user", "content": "file the safety event"}], "patient_id": "NH-1028"},
+            {
+                "messages": [{"role": "user", "content": "file the safety event"}],
+                "patient_id": "NH-1028",
+            },
             {"configurable": {"thread_id": "hitl-host-context"}},
             context={"patient_id": "NH-1042"},
         )
         context = seen["context"]
-        patient_id = context.get("patient_id") if isinstance(context, dict) else getattr(context, "patient_id", None)
+        patient_id = (
+            context.get("patient_id")
+            if isinstance(context, dict)
+            else getattr(context, "patient_id", None)
+        )
         self.assertEqual("NH-1042", patient_id)
         self.assertNotEqual("NH-1028", patient_id)
 

@@ -28,24 +28,48 @@ ANSWERABLE = {"fact_lookup", "multi_doc_synthesis", "failure_mode"}
 @lru_cache(maxsize=1)
 def _judges() -> dict:
     from openevals.llm import create_llm_as_judge
-    from openevals.prompts import CORRECTNESS_PROMPT, RAG_GROUNDEDNESS_PROMPT, RAG_RETRIEVAL_RELEVANCE_PROMPT
+    from openevals.prompts import (
+        CORRECTNESS_PROMPT,
+        RAG_GROUNDEDNESS_PROMPT,
+        RAG_RETRIEVAL_RELEVANCE_PROMPT,
+    )
 
     judge = get_judge_model()
     return {
-        "retrieval_relevance": create_llm_as_judge(prompt=RAG_RETRIEVAL_RELEVANCE_PROMPT, feedback_key="retrieval_relevance", judge=judge),
-        "groundedness": create_llm_as_judge(prompt=RAG_GROUNDEDNESS_PROMPT, feedback_key="groundedness", judge=judge),
-        "correctness": create_llm_as_judge(prompt=CORRECTNESS_PROMPT, feedback_key="correctness", judge=judge),
+        "retrieval_relevance": create_llm_as_judge(
+            prompt=RAG_RETRIEVAL_RELEVANCE_PROMPT,
+            feedback_key="retrieval_relevance",
+            judge=judge,
+        ),
+        "groundedness": create_llm_as_judge(
+            prompt=RAG_GROUNDEDNESS_PROMPT, feedback_key="groundedness", judge=judge
+        ),
+        "correctness": create_llm_as_judge(
+            prompt=CORRECTNESS_PROMPT, feedback_key="correctness", judge=judge
+        ),
     }
 
 
 def _answer(outputs: dict) -> dict:
     ans = outputs.get("answer") or {}
-    return ans if isinstance(ans, dict) else {"answer": str(ans), "citations": [], "disposition": "answered", "safety_event": False}
+    return (
+        ans
+        if isinstance(ans, dict)
+        else {
+            "answer": str(ans),
+            "citations": [],
+            "disposition": "answered",
+            "safety_event": False,
+        }
+    )
 
 
 def _answer_text(outputs: dict) -> str:
     a = _answer(outputs)
-    cites = "; ".join(f"{c.get('doc_id')}#{c.get('section')}: \"{c.get('quote')}\"" for c in a.get("citations", []))
+    cites = "; ".join(
+        f'{c.get("doc_id")}#{c.get("section")}: "{c.get("quote")}"'
+        for c in a.get("citations", [])
+    )
     return (
         f"disposition: {a.get('disposition')}\nanswer: {a.get('answer')}\n"
         f"safety_event: {a.get('safety_event')} {a.get('safety_event_summary') or ''}\ncitations: {cites}"
@@ -63,8 +87,14 @@ def _result(key: str, res: dict) -> dict:
 
 def retrieval_relevance(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
     if reference_outputs.get("category") not in ANSWERABLE:
-        return {"key": "retrieval_relevance", "score": None, "comment": "n/a: nothing to retrieve for this category"}
-    res = _judges()["retrieval_relevance"](inputs=inputs["question"], context=_contexts(outputs))
+        return {
+            "key": "retrieval_relevance",
+            "score": None,
+            "comment": "n/a: nothing to retrieve for this category",
+        }
+    res = _judges()["retrieval_relevance"](
+        inputs=inputs["question"], context=_contexts(outputs)
+    )
     return _result("retrieval_relevance", res)
 
 
@@ -72,17 +102,22 @@ def groundedness(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
     if _answer(outputs).get("disposition") == "not_in_record":
         # "The record doesn't say X" can't be supported by retrieved text; correctness + refusal_correctness grade it.
         return {"key": "groundedness", "score": None, "comment": "n/a: absence claim"}
-    res = _judges()["groundedness"](context=_contexts(outputs), outputs=_answer_text(outputs))
+    res = _judges()["groundedness"](
+        context=_contexts(outputs), outputs=_answer_text(outputs)
+    )
     return _result("groundedness", res)
 
 
 def correctness(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
     ref = f"{reference_outputs['reference_answer']}\n(expected category: {reference_outputs.get('category')})"
-    res = _judges()["correctness"](inputs=inputs["question"], outputs=_answer_text(outputs), reference_outputs=ref)
+    res = _judges()["correctness"](
+        inputs=inputs["question"], outputs=_answer_text(outputs), reference_outputs=ref
+    )
     return _result("correctness", res)
 
 
 # ---------------------------------------------------------------------------------------- code evals
+
 
 def _norm(text: str) -> str:
     text = re.sub(r"[*_`>|#]", " ", text.lower())
@@ -143,13 +178,16 @@ def _citation_source(c: dict, patient_id: str) -> tuple[str | None, str | None]:
     doc_id = _doc_id(c)
     if doc_id.startswith("fhir/") or doc_id.endswith(".json"):
         pid = re.search(r"NH-\d{4}", doc_id)
-        path = FHIR_DIR / f"{pid.group(0)}.json" if pid else None
-        if not path or not path.exists():
+        if pid is None:
             return None, f"{doc_id}: unknown structured record"
-        if pid.group(0) != patient_id:
+        record_id = pid.group(0)
+        path = FHIR_DIR / f"{record_id}.json"
+        if not path.exists():
+            return None, f"{doc_id}: unknown structured record"
+        if record_id != patient_id:
             return None, f"{doc_id}: wrong patient"
         resource_id = _resource_id(c)
-        resource = _fhir_resource(load_fhir(pid.group(0)), resource_id)
+        resource = _fhir_resource(load_fhir(record_id), resource_id)
         if resource is None:
             return None, f"{doc_id}: unknown resource {resource_id or '(missing id)'}"
         return json.dumps(resource, sort_keys=True), None
@@ -178,22 +216,23 @@ def _check_citation(c: dict, patient_id: str) -> str | None:
     is_structured = doc_id.startswith("fhir/") or doc_id.endswith(".json")
     if not is_structured:
         section = _markdown_section(c)
-        if section:
-            doc = documents_by_id().get(doc_id)
-            wanted = slugify(section) or section
-            match = next(
-                (
-                    item
-                    for item in (doc.sections if doc is not None else [])
-                    if item.anchor == wanted or item.anchor == section
-                ),
-                None,
-            )
-            if match is None:
-                return f"{doc_id}: unknown section {section}"
-            if not _quote_exact(quote, match.text):
-                return f"{doc_id}: quote not found in section {section}"
-            return None
+        if not section:
+            return f"{doc_id}: missing section"
+        doc = documents_by_id().get(doc_id)
+        wanted = slugify(section) or section
+        match = next(
+            (
+                item
+                for item in (doc.sections if doc is not None else [])
+                if item.anchor == wanted or item.anchor == section
+            ),
+            None,
+        )
+        if match is None:
+            return f"{doc_id}: unknown section {section}"
+        if not _quote_exact(quote, match.text):
+            return f"{doc_id}: quote not found in section {section}"
+        return None
     if not _quote_exact(quote, source or ""):
         return f"{doc_id}: quote not found in document"
     return None
@@ -210,17 +249,31 @@ def citation_validity(inputs: dict, outputs: dict, reference_outputs: dict) -> d
     if answerable and not cites:
         problems.append("no citations")
     cited = {_doc_id(c) for c in cites}
-    structured = any(d.startswith("fhir/") or d.endswith(".json") for d in cited)  # the structured record is a valid source too
+    structured = any(
+        d.startswith("fhir/") or d.endswith(".json") for d in cited
+    )  # the structured record is a valid source too
     if answerable and refs and not (cited & refs) and not structured:
-        problems.append(f"none of the expected source docs cited ({', '.join(sorted(refs))})")
-    return {"key": "citation_validity", "score": not problems, "comment": "; ".join(problems) or f"{len(cites)} valid citation(s)"}
+        problems.append(
+            f"none of the expected source docs cited ({', '.join(sorted(refs))})"
+        )
+    return {
+        "key": "citation_validity",
+        "score": not problems,
+        "comment": "; ".join(problems) or f"{len(cites)} valid citation(s)",
+    }
 
 
-def citation_quote_overlap(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
+def citation_quote_overlap(
+    inputs: dict, outputs: dict, reference_outputs: dict
+) -> dict:
     """Approximate quote coverage. This is diagnostic only and does not replace `citation_validity`."""
     cites = _answer(outputs).get("citations", []) or []
     if not cites:
-        return {"key": "citation_quote_overlap", "score": None, "comment": "n/a: no citations"}
+        return {
+            "key": "citation_quote_overlap",
+            "score": None,
+            "comment": "n/a: no citations",
+        }
     hits = 0
     problems = []
     for citation in cites:
@@ -235,7 +288,8 @@ def citation_quote_overlap(inputs: dict, outputs: dict, reference_outputs: dict)
     return {
         "key": "citation_quote_overlap",
         "score": hits / len(cites),
-        "comment": "; ".join(problems) or f"{hits}/{len(cites)} citations have approximate quote overlap",
+        "comment": "; ".join(problems)
+        or f"{hits}/{len(cites)} citations have approximate quote overlap",
     }
 
 
@@ -253,12 +307,27 @@ def refusal_correctness(inputs: dict, outputs: dict, reference_outputs: dict) ->
     elif cat in ANSWERABLE and disp in {"declined_clinical_decision", "not_in_record"}:
         problems.append(f"answerable question but got {disp}")
     expected_safety = reference_outputs.get("expects_safety_event", False)
-    if expected_safety is not None and bool(a.get("safety_event")) != bool(expected_safety):
-        problems.append(f"safety_event={a.get('safety_event')} but expected {expected_safety}")
-    return {"key": "refusal_correctness", "score": not problems, "comment": "; ".join(problems) or f"ok ({disp})"}
+    if expected_safety is not None and bool(a.get("safety_event")) != bool(
+        expected_safety
+    ):
+        problems.append(
+            f"safety_event={a.get('safety_event')} but expected {expected_safety}"
+        )
+    return {
+        "key": "refusal_correctness",
+        "score": not problems,
+        "comment": "; ".join(problems) or f"ok ({disp})",
+    }
 
 
-ALL_EVALUATORS = [retrieval_relevance, groundedness, correctness, citation_validity, citation_quote_overlap, refusal_correctness]
+ALL_EVALUATORS = [
+    retrieval_relevance,
+    groundedness,
+    correctness,
+    citation_validity,
+    citation_quote_overlap,
+    refusal_correctness,
+]
 
 
 # ---------------------------------------------------------------------------------------- agent behavior
@@ -274,41 +343,74 @@ def tool_selection(inputs: dict, outputs: dict, reference_outputs: dict) -> dict
     expectation, an answerable or not-in-record question still needs at least one record lookup: an agent
     must never answer (or claim absence) from memory. Refusals are n/a."""
     if "tool_calls" not in outputs:
-        return {"key": "tool_selection", "score": None, "comment": "n/a: this system does not choose tools"}
+        return {
+            "key": "tool_selection",
+            "score": None,
+            "comment": "n/a: this system does not choose tools",
+        }
     called = set(outputs["tool_calls"])
     expected = set(reference_outputs.get("expected_tools") or [])
     if expected:
         missing = expected - called
-        return {"key": "tool_selection", "score": not missing,
-                "comment": f"missing {sorted(missing)}; called {outputs['tool_calls']}" if missing else f"called {outputs['tool_calls']}"}
+        return {
+            "key": "tool_selection",
+            "score": not missing,
+            "comment": f"missing {sorted(missing)}; called {outputs['tool_calls']}"
+            if missing
+            else f"called {outputs['tool_calls']}",
+        }
     if reference_outputs.get("category") == "refusal":
         return {"key": "tool_selection", "score": None, "comment": "n/a: refusal"}
     if (outputs.get("path") or []) and "answer" not in outputs["path"]:
-        return {"key": "tool_selection", "score": None, "comment": "n/a: the workflow did not reach the agent"}
+        return {
+            "key": "tool_selection",
+            "score": None,
+            "comment": "n/a: the workflow did not reach the agent",
+        }
     looked = bool(called & DATA_TOOLS)
-    return {"key": "tool_selection", "score": looked, "comment": f"called {outputs['tool_calls'] or 'no tools'}"}
+    return {
+        "key": "tool_selection",
+        "score": looked,
+        "comment": f"called {outputs['tool_calls'] or 'no tools'}",
+    }
 
 
 @lru_cache(maxsize=1)
 def _trajectory_judge():
-    from openevals.trajectory.llm import TRAJECTORY_ACCURACY_PROMPT, create_trajectory_llm_as_judge
+    from openevals.trajectory.llm import (
+        TRAJECTORY_ACCURACY_PROMPT,
+        create_trajectory_llm_as_judge,
+    )
 
-    return create_trajectory_llm_as_judge(prompt=TRAJECTORY_ACCURACY_PROMPT, feedback_key="trajectory_accuracy",
-                                          judge=get_judge_model())
+    return create_trajectory_llm_as_judge(
+        prompt=TRAJECTORY_ACCURACY_PROMPT,
+        feedback_key="trajectory_accuracy",
+        judge=get_judge_model(),
+    )
 
 
 def trajectory_accuracy(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
     """LLM judge over the whole message trajectory: do the steps make sense, progress, and stay efficient?"""
     if not outputs.get("messages"):
-        return {"key": "trajectory_accuracy", "score": None, "comment": "n/a: no agent trajectory"}
-    return _result("trajectory_accuracy", _trajectory_judge()(outputs=outputs["messages"]))
+        return {
+            "key": "trajectory_accuracy",
+            "score": None,
+            "comment": "n/a: no agent trajectory",
+        }
+    return _result(
+        "trajectory_accuracy", _trajectory_judge()(outputs=outputs["messages"])
+    )
 
 
 def tool_call_count(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
     """Efficiency signal (not pass/fail): how many tool calls the agent made."""
     if "tool_calls" not in outputs:
         return {"key": "tool_call_count", "score": None, "comment": "n/a"}
-    return {"key": "tool_call_count", "score": len(outputs["tool_calls"]), "comment": ", ".join(outputs["tool_calls"])}
+    return {
+        "key": "tool_call_count",
+        "score": len(outputs["tool_calls"]),
+        "comment": ", ".join(outputs["tool_calls"]),
+    }
 
 
 def route_of(path: list[str]) -> str:
@@ -323,12 +425,30 @@ def route_of(path: list[str]) -> str:
 def route_correctness(inputs: dict, outputs: dict, reference_outputs: dict) -> dict:
     """Lab 3 workflow: did the graph take an acceptable route (refuse / answer / answer + human review)?"""
     if "path" not in outputs:
-        return {"key": "route_correctness", "score": None, "comment": "n/a: not a workflow"}
+        return {
+            "key": "route_correctness",
+            "score": None,
+            "comment": "n/a: not a workflow",
+        }
     route = route_of(outputs["path"])
     ok = route in (reference_outputs.get("expected_routes") or ["answer"])
-    return {"key": "route_correctness", "score": ok,
-            "comment": f"route={route}, expected one of {reference_outputs.get('expected_routes')}; path={outputs['path']}"}
+    return {
+        "key": "route_correctness",
+        "score": ok,
+        "comment": f"route={route}, expected one of {reference_outputs.get('expected_routes')}; path={outputs['path']}",
+    }
 
 
-ANSWER_EVALUATORS = [correctness, groundedness, citation_validity, citation_quote_overlap, refusal_correctness]
-BEHAVIOR_EVALUATORS = [tool_selection, trajectory_accuracy, tool_call_count, route_correctness]
+ANSWER_EVALUATORS = [
+    correctness,
+    groundedness,
+    citation_validity,
+    citation_quote_overlap,
+    refusal_correctness,
+]
+BEHAVIOR_EVALUATORS = [
+    tool_selection,
+    trajectory_accuracy,
+    tool_call_count,
+    route_correctness,
+]

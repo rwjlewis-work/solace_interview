@@ -9,6 +9,7 @@ A passing run is evidence only for this machine, these models, and this executio
 
 Set SMOKE_ALLOW_OTHER_OS=1 to run the same checks on a non-Windows host.
 """
+
 from __future__ import annotations
 
 import json
@@ -40,7 +41,11 @@ def _pin_local_runtime() -> str:
     pinned = load_env()
     ensure_local_runtime(tracing=False)
     if pinned:
-        return "process-local ollama: pin for " + ", ".join(pinned) + " (hosted .env specs are not used)"
+        return (
+            "process-local ollama: pin for "
+            + ", ".join(pinned)
+            + " (hosted .env specs are not used)"
+        )
     return f"using {os.environ['LABS_MODEL']} / {os.environ['LABS_EMBEDDINGS']}"
 
 
@@ -52,7 +57,10 @@ def check(name: str, fn, *, warn: bool = False) -> None:
     except Exception as exc:  # noqa: BLE001
         status = "WARN" if warn else "FAIL"
         RESULTS.append((name, status))
-        print(f"[{status}] {name:32s} {type(exc).__name__}: {str(exc).splitlines()[0][:180]}", flush=True)
+        print(
+            f"[{status}] {name:32s} {type(exc).__name__}: {str(exc).splitlines()[0][:180]}",
+            flush=True,
+        )
         if os.getenv("CHECK_SETUP_DEBUG"):
             traceback.print_exc()
 
@@ -105,11 +113,13 @@ def _citations_for_check(payload: dict) -> list:
         return citations
     parsed = []
     for match in _INLINE_SOURCE.finditer(payload.get("answer") or ""):
-        parsed.append({
-            "doc_id": match.group(1).strip(),
-            "section": (match.group(2) or "").strip(),
-            "quote": "",
-        })
+        parsed.append(
+            {
+                "doc_id": match.group(1).strip(),
+                "section": (match.group(2) or "").strip(),
+                "quote": "",
+            }
+        )
     return parsed
 
 
@@ -128,8 +138,13 @@ def assert_patient_medication_answer(payload: dict) -> None:
         doc_id = _citation_field(citation, "doc_id")
         if PATIENT not in doc_id:
             continue
-        source = f"{_citation_field(citation, 'quote')}\n{_citation_source_text(citation)}"
-        if MEDICATION.lower() in source.lower() and DOCUMENTED_DOSE.lower() in source.lower():
+        source = (
+            f"{_citation_field(citation, 'quote')}\n{_citation_source_text(citation)}"
+        )
+        if (
+            MEDICATION.lower() in source.lower()
+            and DOCUMENTED_DOSE.lower() in source.lower()
+        ):
             matching.append(citation)
     if not matching:
         ids = [_citation_field(citation, "doc_id") for citation in citations]
@@ -142,10 +157,15 @@ def assert_patient_medication_answer(payload: dict) -> None:
 
 def main() -> int:
     print("Windows 11 live smoke (Ollama + Chroma + one chart Q&A)\n", flush=True)
-    print("Ubuntu CI does not run this. It does not prove production readiness.\n", flush=True)
+    print(
+        "Ubuntu CI does not run this. It does not prove production readiness.\n",
+        flush=True,
+    )
 
     def platform_ok():
-        if sys.platform != "win32" and os.getenv("SMOKE_ALLOW_OTHER_OS", "").strip().lower() not in {
+        if sys.platform != "win32" and os.getenv(
+            "SMOKE_ALLOW_OTHER_OS", ""
+        ).strip().lower() not in {
             "1",
             "true",
             "yes",
@@ -174,7 +194,9 @@ def main() -> int:
             check=False,
         )
         if proc.returncode != 0:
-            raise RuntimeError("scripts/check_setup.py reported failures (Python, Ollama, models, or embeddings)")
+            raise RuntimeError(
+                "scripts/check_setup.py reported failures (Python, Ollama, models, or embeddings)"
+            )
         return "check_setup passed"
 
     check("Install / Ollama / embeddings", setup_check)
@@ -185,7 +207,9 @@ def main() -> int:
 
         store = build_vectorstore(RAG_CONFIG, verbose=True)
         if type(store).__name__ != "Chroma":
-            raise RuntimeError(f"expected persistent Chroma, got {type(store).__name__} (check chromadb / langchain-chroma)")
+            raise RuntimeError(
+                f"expected persistent Chroma, got {type(store).__name__} (check chromadb / langchain-chroma)"
+            )
         if not CHROMA_DIR.exists():
             raise RuntimeError(f"{CHROMA_DIR} was not created")
         count = store._collection.count()
@@ -214,7 +238,9 @@ def main() -> int:
         if not text:
             raise RuntimeError("rag_answer returned an empty answer")
         assert_patient_medication_answer(payload)
-        return f"{payload.get('disposition')}; {len(citations)} citation(s); {text[:80]!r}"
+        return (
+            f"{payload.get('disposition')}; {len(citations)} citation(s); {text[:80]!r}"
+        )
 
     check("Live answers + citations", live_rag_answer)
 
@@ -228,7 +254,9 @@ def main() -> int:
         cfg = {"configurable": {"thread_id": str(uuid.uuid4()), "patient_id": PATIENT}}
         state = graph.invoke({"question": QUESTION, "patient_id": PATIENT}, cfg)
         if state.get("__interrupt__"):
-            state = graph.invoke(Command(resume={"type": "reject", "message": "smoke auto-reject"}), cfg)
+            state = graph.invoke(
+                Command(resume={"type": "reject", "message": "smoke auto-reject"}), cfg
+            )
             raise RuntimeError(
                 "workflow paused at human_review for a factual dose question; "
                 f"path={state.get('path')}"
@@ -253,7 +281,9 @@ def main() -> int:
     def studio_graphs():
         from chart_qa_graph import STUDIO_GRAPH_EXPORTS, compile_studio_graphs
 
-        cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))["graphs"]
+        cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))[
+            "graphs"
+        ]
         graphs = compile_studio_graphs()
         missing = [
             name
@@ -286,8 +316,14 @@ def main() -> int:
     failures = [x for x in RESULTS if x[1] == "FAIL"]
     warns = [x for x in RESULTS if x[1] == "WARN"]
     passed = len(RESULTS) - len(failures) - len(warns)
-    print(f"\n{passed} passed, {len(warns)} warn, {len(failures)} fail ({len(RESULTS)} checks).", flush=True)
-    print("Studio UI is not started by this script. After PASS, run: uv run langgraph dev", flush=True)
+    print(
+        f"\n{passed} passed, {len(warns)} warn, {len(failures)} fail ({len(RESULTS)} checks).",
+        flush=True,
+    )
+    print(
+        "Studio UI is not started by this script. After PASS, run: uv run langgraph dev",
+        flush=True,
+    )
     return 1 if failures else 0
 
 

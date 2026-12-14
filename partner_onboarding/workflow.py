@@ -1,8 +1,10 @@
 """Deterministic synthetic partner payload validation, cited policy retrieval, and LangGraph review."""
+
 from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
@@ -54,12 +56,16 @@ def _parse_iso8601_timestamp(value: str) -> str:
     """Parse the entire value as ISO 8601 (date or date-time), including Z timestamps."""
     text = value.strip()
     if not text:
-        raise ValueError("effectiveDateTime must be a complete ISO 8601 date or timestamp")
+        raise ValueError(
+            "effectiveDateTime must be a complete ISO 8601 date or timestamp"
+        )
     normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     try:
         datetime.fromisoformat(normalized)
     except ValueError as exc:
-        raise ValueError("effectiveDateTime must be a complete ISO 8601 date or timestamp") from exc
+        raise ValueError(
+            "effectiveDateTime must be a complete ISO 8601 date or timestamp"
+        ) from exc
     return text
 
 
@@ -106,7 +112,7 @@ def _field_path(loc: tuple[Any, ...]) -> str:
     return ".".join(parts) or "$"
 
 
-def _map_validation_error(err: dict[str, Any]) -> dict[str, str]:
+def _map_validation_error(err: Mapping[str, Any]) -> dict[str, str]:
     loc = tuple(err.get("loc") or ())
     field = _field_path(loc)
     etype = err.get("type", "")
@@ -127,7 +133,10 @@ def _map_validation_error(err: dict[str, Any]) -> dict[str, str]:
                 "message": "Required field 'resource_type' is missing.",
             }
         if etype == "literal_error" and isinstance(incoming, str) and incoming.strip():
-            allowed = ", ".join(SUPPORTED_RESOURCE_TYPES[:-1]) + f", and {SUPPORTED_RESOURCE_TYPES[-1]}"
+            allowed = (
+                ", ".join(SUPPORTED_RESOURCE_TYPES[:-1])
+                + f", and {SUPPORTED_RESOURCE_TYPES[-1]}"
+            )
             return {
                 "code": "RESOURCE_TYPE_UNSUPPORTED",
                 "field": "resource_type",
@@ -195,11 +204,13 @@ def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {
             "valid": False,
-            "findings": [{
-                "code": "PAYLOAD_NOT_OBJECT",
-                "field": "$",
-                "message": "Payload must be a JSON object.",
-            }],
+            "findings": [
+                {
+                    "code": "PAYLOAD_NOT_OBJECT",
+                    "field": "$",
+                    "message": "Payload must be a JSON object.",
+                }
+            ],
             "validator": VALIDATOR_VERSION,
         }
     try:
@@ -229,19 +240,33 @@ def _policy_sections(policy_dir: Path) -> list[dict[str, str]]:
         text = path.read_text(encoding="utf-8")
         title = path.stem.replace("_", " ").title()
         heading = title
-        body = []
+        body: list[str] = []
         for line in text.splitlines():
             if line.startswith("# "):
                 title = line[2:].strip()
             elif line.startswith("## "):
                 if body:
-                    sections.append({"source": path.name, "title": title, "section": heading, "text": "\n".join(body).strip()})
+                    sections.append(
+                        {
+                            "source": path.name,
+                            "title": title,
+                            "section": heading,
+                            "text": "\n".join(body).strip(),
+                        }
+                    )
                 heading = line[3:].strip()
                 body = []
             elif line.strip() and not line.startswith("<!--"):
                 body.append(line.strip())
         if body:
-            sections.append({"source": path.name, "title": title, "section": heading, "text": "\n".join(body).strip()})
+            sections.append(
+                {
+                    "source": path.name,
+                    "title": title,
+                    "section": heading,
+                    "text": "\n".join(body).strip(),
+                }
+            )
     return sections
 
 
@@ -289,31 +314,38 @@ class LocalPolicyRetriever(BaseRetriever):
         for doc in docs:
             haystack = (doc["title"] + " " + doc["section"] + " " + doc["text"]).lower()
             counts = Counter(t.lower() for t in TOKEN_RE.findall(haystack))
-            score = sum(min(qcount, _term_hits(counts, term)) for term, qcount in qcounts.items())
+            score = sum(
+                min(qcount, _term_hits(counts, term))
+                for term, qcount in qcounts.items()
+            )
             if score:
                 scored.append((score, doc))
         if not scored:
             return [_no_relevant_policy_document(query)]
         scored.sort(key=lambda item: (-item[0], item[1]["source"], item[1]["section"]))
         results = []
-        for score, doc in scored[:self.top_k]:
+        for score, doc in scored[: self.top_k]:
             slug = re.sub(r"[^a-z0-9]+", "-", doc["section"].lower()).strip("-")
             citation = f"{Path(doc['source']).stem.upper()}#{slug}"
-            results.append(Document(
-                page_content=doc["text"],
-                metadata={
-                    "citation": citation,
-                    "source": doc["source"],
-                    "title": doc["title"],
-                    "section": doc["section"],
-                    "score": score,
-                    "no_relevant_policy": False,
-                },
-            ))
+            results.append(
+                Document(
+                    page_content=doc["text"],
+                    metadata={
+                        "citation": citation,
+                        "source": doc["source"],
+                        "title": doc["title"],
+                        "section": doc["section"],
+                        "score": score,
+                        "no_relevant_policy": False,
+                    },
+                )
+            )
         return results
 
 
-def retrieve_policies(findings: list[dict[str, str]], policy_dir: Path | None = None, top_k: int = 3) -> list[dict[str, Any]]:
+def retrieve_policies(
+    findings: list[dict[str, str]], policy_dir: Path | None = None, top_k: int = 3
+) -> list[dict[str, Any]]:
     """Retrieve ranked local policy passages by lexical overlap. Not semantic RAG."""
     query = " ".join(
         f.get("code", "") + " " + f.get("field", "") + " " + f.get("message", "")
@@ -352,14 +384,16 @@ def retrieve_policy_matches(state: OnboardingState) -> dict[str, Any]:
 
 def human_review(state: OnboardingState) -> dict[str, Any]:
     """Pause for an explicit reviewer decision; resume payload is stored as review state."""
-    decision = interrupt({
-        "payload": state.get("payload"),
-        "validation": state.get("validation"),
-        "policy_matches": state.get("policy_matches"),
-        "instructions": (
-            'Resume with {"decision": "approve"|"reject", "reviewer": "<id>", "comment": "<text>"}.'
-        ),
-    })
+    decision = interrupt(
+        {
+            "payload": state.get("payload"),
+            "validation": state.get("validation"),
+            "policy_matches": state.get("policy_matches"),
+            "instructions": (
+                'Resume with {"decision": "approve"|"reject", "reviewer": "<id>", "comment": "<text>"}.'
+            ),
+        }
+    )
     if not isinstance(decision, dict):
         decision = {"decision": decision}
     return {"review": decision}
@@ -423,4 +457,3 @@ def build_onboarding_graph(checkpointer=None):
     graph.add_edge("rejected", END)
     graph.add_edge("returned", END)
     return graph.compile(checkpointer=checkpointer)
-

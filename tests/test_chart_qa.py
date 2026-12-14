@@ -18,6 +18,7 @@ os.environ.setdefault("LANGSMITH_TRACING", "false")
 os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
 
 from langchain_core.messages import AIMessage
+from pydantic import ValidationError
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
@@ -35,13 +36,22 @@ from chart_qa_graph import (
     rag_answer,
     with_entry_masking,
 )
+from utils.phi import NON_TEXT_INPUT_REJECTED, NonTextInputRejected
 
 ROOT = Path(__file__).resolve().parents[1]
-PHI_QUESTION = "Pt Walter Ingersoll, DOB 11/02/1948 (chart NH-1042): current anticoagulant?"
+PHI_QUESTION = (
+    "Pt Walter Ingersoll, DOB 11/02/1948 (chart NH-1042): current anticoagulant?"
+)
 
 
 def _start_targets(compiled) -> list[str]:
-    return sorted({e.target for e in compiled.get_graph().edges if e.source in {"__start__", "start"}})
+    return sorted(
+        {
+            e.target
+            for e in compiled.get_graph().edges
+            if e.source in {"__start__", "start"}
+        }
+    )
 
 
 class StubModel:
@@ -69,14 +79,21 @@ class StubAgent:
 
     def invoke(self, payload, context=None, **kwargs):
         self.context = context
-        return {"messages": [AIMessage(content="stub")], "structured_response": self.answer}
+        return {
+            "messages": [AIMessage(content="stub")],
+            "structured_response": self.answer,
+        }
 
 
 def _safety_answer() -> ChartAnswer:
     return ChartAnswer(
         disposition="safety_event_flagged",
         answer="Nephravant 80 mg was given instead of 40 mg.",
-        citations=[Citation(doc_id="NH-1004-04-nursing-note", section="header", quote="80 mg given")],
+        citations=[
+            Citation(
+                doc_id="NH-1004-04-nursing-note", section="header", quote="80 mg given"
+            )
+        ],
         safety_event=True,
         safety_event_summary="Nephravant 80 mg given instead of 40 mg on 2025-05-06.",
     )
@@ -84,7 +101,9 @@ def _safety_answer() -> ChartAnswer:
 
 class ExposedGraphContractTests(unittest.TestCase):
     def test_langgraph_json_registers_four_chart_graphs(self):
-        cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))["graphs"]
+        cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))[
+            "graphs"
+        ]
         self.assertEqual(
             cfg,
             {
@@ -117,7 +136,14 @@ class ExposedGraphContractTests(unittest.TestCase):
         )
         self.assertIn("mask_phi", compiled.get_graph().nodes)
         self.assertEqual(["mask_phi"], _start_targets(compiled))
-        for node in ("classify", "refuse", "emergency", "answer", "human_review", "file_event"):
+        for node in (
+            "classify",
+            "refuse",
+            "emergency",
+            "answer",
+            "human_review",
+            "file_event",
+        ):
             self.assertIn(node, compiled.get_graph().nodes)
 
     def test_entry_wrapper_puts_mask_phi_in_front(self):
@@ -149,7 +175,9 @@ class ExposedGraphContractTests(unittest.TestCase):
 class WorkflowMaskingTests(unittest.TestCase):
     def test_mask_phi_runs_before_classify(self):
         model = StubModel(intent="clinical_decision")
-        graph = build_workflow(agent=StubAgent(_safety_answer()), model=model, checkpointer=InMemorySaver())
+        graph = build_workflow(
+            agent=StubAgent(_safety_answer()), model=model, checkpointer=InMemorySaver()
+        )
         state = graph.invoke(
             {"question": PHI_QUESTION, "patient_id": "NH-1042"},
             {"configurable": {"thread_id": "mask-before-classify"}},
@@ -168,6 +196,61 @@ class WorkflowMaskingTests(unittest.TestCase):
         self.assertIn("NH-1042", out["question"])
         self.assertNotIn("Ingersoll", out["question"])
 
+    def test_markdown_citation_schema_requires_section(self):
+        Citation(
+            doc_id="NH-1042-01-medication-list",
+            section="reconciliation-summary",
+            quote="weekly pill organizer",
+        )
+        with self.assertRaises(ValidationError):
+            Citation(
+                doc_id="NH-1042-01-medication-list",
+                section="",
+                quote="weekly pill organizer",
+            )
+        Citation(
+            doc_id="fhir/NH-1042.json#ms-2",
+            section="",
+            quote="2.5 mg by mouth twice daily",
+        )
+
+    def test_workflow_rejects_image_content_in_question_before_classify(self):
+        model = StubModel(intent="chart_question")
+        graph = build_workflow(
+            agent=StubAgent(_safety_answer()), model=model, checkpointer=InMemorySaver()
+        )
+        with self.assertRaises(NonTextInputRejected) as raised:
+            graph.invoke(
+                {
+                    "question": [
+                        {
+                            "type": "text",
+                            "text": "Pt Walter Ingersoll: current anticoagulant?",
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "https://example.invalid/chart.png"},
+                        },
+                    ],
+                    "patient_id": "NH-1042",
+                },
+                {"configurable": {"thread_id": "reject-question-image"}},
+            )
+        self.assertEqual(NON_TEXT_INPUT_REJECTED, str(raised.exception))
+        self.assertEqual([], model.classify_inputs)
+
+    def test_rag_graph_rejects_non_string_question(self):
+        graph = build_rag_graph(model=StubModel())
+        with self.assertRaises(NonTextInputRejected):
+            graph.invoke(
+                {
+                    "question": [
+                        {"type": "text", "text": "current anticoagulant for NH-1042"},
+                    ],
+                    "patient_id": "NH-1042",
+                }
+            )
+
 
 class SafetyEventWorkflowTests(unittest.TestCase):
     def setUp(self):
@@ -185,7 +268,10 @@ class SafetyEventWorkflowTests(unittest.TestCase):
         )
         config = {"configurable": {"thread_id": thread_id}}
         paused = graph.invoke(
-            {"question": "Were there medication administration problems for NH-1004?", "patient_id": "NH-1004"},
+            {
+                "question": "Were there medication administration problems for NH-1004?",
+                "patient_id": "NH-1004",
+            },
             config,
         )
         return graph, config, paused
@@ -212,18 +298,23 @@ class SafetyEventWorkflowTests(unittest.TestCase):
     def test_reject_does_not_file(self):
         graph, config, paused = self._paused("safety-reject")
         self.assertTrue(paused.get("__interrupt__"))
-        done = graph.invoke(Command(resume={"type": "reject", "message": "not a reportable event"}), config)
+        done = graph.invoke(
+            Command(resume={"type": "reject", "message": "not a reportable event"}),
+            config,
+        )
         self.assertNotIn("file_event", done["path"])
         self.assertEqual([], SAFETY_EVENT_LOG)
         self.assertNotIn("Filed synthetic", done["answer"]["answer"])
 
     def test_file_safety_event_is_process_local(self):
-        receipt = file_safety_event.invoke({
-            "patient_id": "NH-1004",
-            "event_type": "possible patient-safety event",
-            "summary": "demo",
-            "source_doc_id": "NH-1004-04-nursing-note",
-        })
+        receipt = file_safety_event.invoke(
+            {
+                "patient_id": "NH-1004",
+                "event_type": "possible patient-safety event",
+                "summary": "demo",
+                "source_doc_id": "NH-1004-04-nursing-note",
+            }
+        )
         self.assertIn("Filed synthetic", receipt)
         self.assertEqual(1, len(SAFETY_EVENT_LOG))
 

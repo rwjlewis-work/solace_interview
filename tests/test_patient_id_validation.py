@@ -77,7 +77,8 @@ class LoadFhirPathTests(unittest.TestCase):
                     with self.assertRaises((ValueError, KeyError)):
                         load_fhir(value)
                 fhir_reads = [
-                    p for p in opened
+                    p
+                    for p in opened
                     if p.suffix == ".json" and p.name != "patients.json"
                 ]
                 self.assertEqual([], fhir_reads)

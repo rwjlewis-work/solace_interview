@@ -22,7 +22,8 @@ import json
 import operator
 import os
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from collections.abc import Mapping
+from typing import Annotated, Any, Literal
 
 from langchain.agents import create_agent
 from langchain.tools import ToolRuntime, tool
@@ -32,13 +33,21 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 from langsmith import traceable
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing_extensions import TypedDict
 
 from utils.corpus import DATA_DIR, load_fhir, normalize_patient_id
 from utils.models import get_model
 from utils.prompts import get_prompt
-from utils.retrieval import BASELINE, DATE_AWARE_RULES, IMPROVED_V1, IMPROVED_V2, RetrievalConfig, format_docs, retrieve
+from utils.retrieval import (
+    BASELINE,
+    DATE_AWARE_RULES,
+    IMPROVED_V1,
+    IMPROVED_V2,
+    RetrievalConfig,
+    format_docs,
+    retrieve,
+)
 
 # The retrieval pipeline used all day: structure-aware chunks (tables stay whole), dated sources, newest first,
 # and the session's patient always wins. (`optional/improve_retrieval.ipynb` explains how it was tuned.)
@@ -52,23 +61,58 @@ PROMPT_BASENAME = "chart-qa-system"  # stored in Prompt Hub as scoped(PROMPT_BAS
 # Typed answer (passed as response_format; the schema is code, not prompt text)
 # --------------------------------------------------------------------------------------------------
 
+
 class Citation(BaseModel):
-    doc_id: str = Field(description="The doc_id from the [source: doc_id#section] tag, e.g. 'NH-1042-04-progress-note'.")
-    section: str = Field(description="The section anchor after '#', e.g. 'assessment-and-plan'.")
-    quote: str = Field(description="A short VERBATIM quote (under ~25 words) from that passage that supports the claim.")
+    doc_id: str = Field(
+        description="The doc_id from the [source: doc_id#section] tag, e.g. 'NH-1042-04-progress-note'."
+    )
+    section: str = Field(
+        description="The section anchor after '#', e.g. 'assessment-and-plan'."
+    )
+    quote: str = Field(
+        description="A short VERBATIM quote (under ~25 words) from that passage that supports the claim."
+    )
+
+    @model_validator(mode="after")
+    def require_markdown_section(self):
+        raw = (self.doc_id or "").strip().strip("[]")
+        if raw.lower().startswith("source:"):
+            raw = raw.split(":", 1)[1].strip()
+        doc_id, _, hash_section = raw.partition("#")
+        structured = doc_id.strip().startswith("fhir/") or doc_id.strip().endswith(
+            ".json"
+        )
+        section = (hash_section or self.section or "").strip()
+        if not structured and not section:
+            raise ValueError("Markdown citations require a non-empty section")
+        return self
 
 
 class ChartAnswer(BaseModel):
-    disposition: Literal["answered", "not_in_record", "declined_clinical_decision", "safety_event_flagged"] = Field(
+    disposition: Literal[
+        "answered",
+        "not_in_record",
+        "declined_clinical_decision",
+        "safety_event_flagged",
+    ] = Field(
         description="answered = found and cited; not_in_record = the record does not contain it; "
         "declined_clinical_decision = a recommendation/decision was requested; "
         "safety_event_flagged = the answer is about a possible patient-safety event."
     )
-    answer: str = Field(description="Concise answer for a clinician, with dates and values as documented.")
-    citations: list[Citation] = Field(description="One entry per source used. Empty only if nothing was found.")
-    safety_event: bool = Field(description="True if the question or any retrieved document describes a possible "
-                               "patient-safety event (medication error, wrong dose, fall, near miss).")
-    safety_event_summary: str | None = Field(default=None, description="1-2 factual sentences: what, when, source. Null if none.")
+    answer: str = Field(
+        description="Concise answer for a clinician, with dates and values as documented."
+    )
+    citations: list[Citation] = Field(
+        description="One entry per source used. Empty only if nothing was found."
+    )
+    safety_event: bool = Field(
+        description="True if the question or any retrieved document describes a possible "
+        "patient-safety event (medication error, wrong dose, fall, near miss)."
+    )
+    safety_event_summary: str | None = Field(
+        default=None,
+        description="1-2 factual sentences: what, when, source. Null if none.",
+    )
 
 
 @dataclass
@@ -105,7 +149,11 @@ def allow_graph_patient_input() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
-def host_patient_id(*, runtime: ToolRuntime | Runtime | None = None, config: RunnableConfig | dict | None = None) -> str | None:
+def host_patient_id(
+    *,
+    runtime: ToolRuntime | Runtime | None = None,
+    config: RunnableConfig | dict | None = None,
+) -> str | None:
     """Patient ID from host-injected runtime context only.
 
     LangGraph `configurable` is client-controlled on a served endpoint, so it is not identity.
@@ -228,15 +276,20 @@ def system_prompt(config: RetrievalConfig = BASELINE, extra: str = "") -> str:
 # Tools
 # --------------------------------------------------------------------------------------------------
 
+
 def make_search_tool(config: RetrievalConfig = BASELINE):
     """Build the `search_chart_notes` tool for one retrieval configuration."""
 
     @tool("search_chart_notes")
-    def search_chart_notes(query: str, patient_id: str | None = None, runtime: ToolRuntime = None) -> str:
+    def search_chart_notes(
+        query: str, patient_id: str | None = None, runtime: ToolRuntime = None
+    ) -> str:
         """Search the patient's chart notes (progress notes, discharge summaries, consults, nursing notes,
         medication and problem lists). Pass the NH-#### patient ID to restrict results to that patient.
         Returns passages tagged [source: doc_id#section] to cite."""
-        pid, err = _scoped_patient_id(runtime, patient_id, bind_patient=config.bind_patient)
+        pid, err = _scoped_patient_id(
+            runtime, patient_id, bind_patient=config.bind_patient
+        )
         if err:
             return err
         return format_docs(retrieve(query, pid, config), config)
@@ -249,15 +302,22 @@ _RESOURCE = Literal["MedicationStatement", "Observation", "Condition"]
 
 @tool
 def lookup_structured_record(
-    patient_id: str, resource_type: _RESOURCE, contains: str | None = None, runtime: ToolRuntime = None
+    patient_id: str,
+    resource_type: _RESOURCE,
+    contains: str | None = None,
+    runtime: ToolRuntime = None,
 ) -> str:
     """Look up the patient's STRUCTURED record (simplified FHIR-style JSON): MedicationStatement
     (meds with status, dose, start/end dates), Observation (labs and vitals with dates), or Condition.
     Optional `contains` filters by a case-insensitive substring of the display name, e.g. 'creatinine',
     'Thrombelix', 'anticoagulant'. Cite results as [source: fhir/<patient_id>.json#<resource id>]."""
-    pid, err = _scoped_patient_id(runtime, patient_id, bind_patient=RAG_CONFIG.bind_patient)
+    pid, err = _scoped_patient_id(
+        runtime, patient_id, bind_patient=RAG_CONFIG.bind_patient
+    )
     if err:
         return err
+    if pid is None:
+        return "A patient_id is required."
     try:
         record = load_fhir(pid)
     except (KeyError, ValueError) as exc:
@@ -267,11 +327,14 @@ def lookup_structured_record(
         needle = contains.lower()
         rows = [r for r in rows if needle in json.dumps(r).lower()]
     if not rows:
-        return f"No {resource_type} entries for {pid}" + (f" matching {contains!r}." if contains else ".")
+        return f"No {resource_type} entries for {pid}" + (
+            f" matching {contains!r}." if contains else "."
+        )
     from utils.phi import mask_cited_payload
 
     return "\n".join(
-        mask_cited_payload(f"[source: fhir/{pid}.json#{r.get('id')}]", json.dumps(r)) for r in rows
+        mask_cited_payload(f"[source: fhir/{pid}.json#{r.get('id')}]", json.dumps(r))
+        for r in rows
     )
 
 
@@ -320,7 +383,10 @@ def file_safety_event(
 # Lab 1 · RAG: retrieve → generate (no agent; retrieval always runs exactly once)
 # --------------------------------------------------------------------------------------------------
 
-def rag_retrieve(question: str, patient_id: str | None, config: RetrievalConfig = RAG_CONFIG) -> list[Document]:
+
+def rag_retrieve(
+    question: str, patient_id: str | None, config: RetrievalConfig = RAG_CONFIG
+) -> list[Document]:
     """Step 1: the top-k chunks for this question, from THIS patient's chart only."""
     pid = _clean_patient_id(patient_id)
     if config.bind_patient and not pid:
@@ -328,17 +394,31 @@ def rag_retrieve(question: str, patient_id: str | None, config: RetrievalConfig 
     return retrieve(question, pid, config)
 
 
-def rag_messages(question: str, patient_id: str | None, context: str, config: RetrievalConfig = RAG_CONFIG) -> list:
+def rag_messages(
+    question: str,
+    patient_id: str | None,
+    context: str,
+    config: RetrievalConfig = RAG_CONFIG,
+) -> list:
     """The generation prompt: system rules + the question + the retrieved passages (`format_docs` output)."""
     return [
         {"role": "system", "content": system_prompt(config)},
-        {"role": "user", "content": f"Patient: {patient_id or 'unknown'}\nQuestion: {question}\n\n"
-                                    f"Answer only from these retrieved chart passages:\n<context>\n{context}\n</context>"},
+        {
+            "role": "user",
+            "content": f"Patient: {patient_id or 'unknown'}\nQuestion: {question}\n\n"
+            f"Answer only from these retrieved chart passages:\n<context>\n{context}\n</context>",
+        },
     ]
 
 
-def rag_generate(question: str, patient_id: str | None, docs: list[Document], *, model=None,
-                 config: RetrievalConfig = RAG_CONFIG) -> ChartAnswer:
+def rag_generate(
+    question: str,
+    patient_id: str | None,
+    docs: list[Document],
+    *,
+    model=None,
+    config: RetrievalConfig = RAG_CONFIG,
+) -> ChartAnswer:
     """Step 2: one model call that must return a typed, cited `ChartAnswer`."""
     model = model or get_model()
     messages = rag_messages(question, patient_id, format_docs(docs, config), config)
@@ -361,11 +441,20 @@ def _rag_answer_traced(
     from utils.phi import mask_documents
 
     docs = mask_documents(rag_retrieve(question, patient_id, retrieval_config))
-    answer = rag_generate(question, patient_id, docs, model=model, config=retrieval_config)
+    answer = rag_generate(
+        question, patient_id, docs, model=model, config=retrieval_config
+    )
     return {"answer": answer, "contexts": [d.page_content for d in docs]}
 
 
-def rag_answer(question: str, patient_id: str | None, *, model=None, config: RetrievalConfig = RAG_CONFIG, **kwargs) -> dict:
+def rag_answer(
+    question: str,
+    patient_id: str | None,
+    *,
+    model=None,
+    config: RetrievalConfig = RAG_CONFIG,
+    **kwargs,
+) -> dict:
     """The whole Lab 1 pipeline. Masks identifiers, then runs the traced steps.
 
     LangSmith sees only the masked question. Returns {"answer": ChartAnswer, "contexts": [...]}.
@@ -377,7 +466,9 @@ def rag_answer(question: str, patient_id: str | None, *, model=None, config: Ret
     pid = _clean_patient_id(patient_id)
     if config.bind_patient and not pid:
         raise ValueError(MISSING_SESSION_PATIENT)
-    return _rag_answer_traced(question, pid, model=model, retrieval_config=config, **kwargs)
+    return _rag_answer_traced(
+        question, pid, model=model, retrieval_config=config, **kwargs
+    )
 
 
 class RagState(TypedDict, total=False):
@@ -389,17 +480,44 @@ class RagState(TypedDict, total=False):
     answer: dict
 
 
-def mask_phi(state: dict) -> dict:
+def _require_text_question(question: Any) -> str:
+    """Graph schemas declare `question: str`; enforce that at runtime before model or retrieval use."""
+    from utils.phi import (
+        NON_TEXT_INPUT_REJECTED,
+        NonTextInputRejected,
+        question_is_non_text,
+    )
+
+    if question_is_non_text(question) or not isinstance(question, str):
+        raise NonTextInputRejected(NON_TEXT_INPUT_REJECTED)
+    return question
+
+
+def mask_phi(state: Mapping[str, Any]) -> dict:
     """Shared first-step identifier mask for every exposed graph (`question` and/or `messages`).
 
-    Image and other non-text inputs are rejected. Text masking cannot inspect pixels, and this
-    demo has no image-deidentification pipeline.
+    Image and other non-text inputs are rejected in every accepted content field, including
+    `question`. Text masking cannot inspect pixels, and this demo has no image-deidentification
+    pipeline. `question` must be a string; a content-block list is rejected rather than ignored.
     """
-    from utils.phi import NonTextInputRejected, NON_TEXT_INPUT_REJECTED, mask_entry_state, state_has_non_text
+    from utils.phi import (
+        NON_TEXT_INPUT_REJECTED,
+        NonTextInputRejected,
+        mask_entry_state,
+        question_is_non_text,
+        state_has_non_text,
+    )
 
-    if isinstance(state, dict) and state_has_non_text(state):
+    if not isinstance(state, Mapping):
         raise NonTextInputRejected(NON_TEXT_INPUT_REJECTED)
-    return mask_entry_state(state)
+    if state_has_non_text(state):
+        raise NonTextInputRejected(NON_TEXT_INPUT_REJECTED)
+    updates = mask_entry_state(state)
+    if "question" in state:
+        _require_text_question(updates.get("question", state.get("question")))
+    elif "question" in updates and question_is_non_text(updates.get("question")):
+        raise NonTextInputRejected(NON_TEXT_INPUT_REJECTED)
+    return updates
 
 
 def _session_invoke_context(runtime: Runtime | None, patient_id: str):
@@ -423,11 +541,15 @@ def with_entry_masking(graph, *, name: str | None = None):
         pid = resolve_session_patient(
             runtime=runtime,
             config=config,
-            graph_patient_id=state.get("patient_id") if isinstance(state, dict) else None,
+            graph_patient_id=state.get("patient_id")
+            if isinstance(state, dict)
+            else None,
         )
         if not pid:
             return _missing_patient_result(state)
-        return graph.invoke(state, config, context=_session_invoke_context(runtime, pid))
+        return graph.invoke(
+            state, config, context=_session_invoke_context(runtime, pid)
+        )
 
     g = StateGraph(schema, context_schema=ChartContext)
     g.add_node("mask_phi", _mask)
@@ -443,7 +565,9 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
     model = model or get_model()
     rag_config = config
 
-    def retrieve_node(state: RagState, config: RunnableConfig, runtime: Runtime) -> dict:
+    def retrieve_node(
+        state: RagState, config: RunnableConfig, runtime: Runtime
+    ) -> dict:
         pid = resolve_session_patient(
             runtime=runtime, config=config, graph_patient_id=state.get("patient_id")
         )
@@ -453,13 +577,17 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
                 "contexts": [],
                 "answer": _declined(MISSING_SESSION_PATIENT),
             }
-        docs = rag_retrieve(state["question"], pid, rag_config)
+        docs = rag_retrieve(
+            _require_text_question(state.get("question")), pid, rag_config
+        )
         return {
             "session_patient_id": pid,
             "contexts": [format_docs([d], rag_config) for d in docs],
         }
 
-    def generate_node(state: RagState, config: RunnableConfig, runtime: Runtime) -> dict:
+    def generate_node(
+        state: RagState, config: RunnableConfig, runtime: Runtime
+    ) -> dict:
         if state.get("answer"):
             return {}
         pid = state.get("session_patient_id") or resolve_session_patient(
@@ -468,8 +596,14 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
         if not pid:
             return {"answer": _declined(MISSING_SESSION_PATIENT)}
         context = "\n\n---\n\n".join(state.get("contexts", []))
-        msgs = rag_messages(state["question"], pid, context, rag_config)
-        return {"answer": model.with_structured_output(ChartAnswer).invoke(msgs).model_dump()}
+        msgs = rag_messages(
+            _require_text_question(state.get("question")), pid, context, rag_config
+        )
+        return {
+            "answer": model.with_structured_output(ChartAnswer)
+            .invoke(msgs)
+            .model_dump()
+        }
 
     g = StateGraph(RagState, context_schema=ChartContext)
     g.add_node("mask_phi", mask_phi)
@@ -499,8 +633,14 @@ def agent_tools(config: RetrievalConfig = RAG_CONFIG) -> list:
     return [make_search_tool(config), lookup_structured_record]
 
 
-def build_agent(config: RetrievalConfig = RAG_CONFIG, *, model=None, checkpointer=None, tool_call_limit: int = 6,
-                name: str = "chart_qa_agent"):
+def build_agent(
+    config: RetrievalConfig = RAG_CONFIG,
+    *,
+    model=None,
+    checkpointer=None,
+    tool_call_limit: int = 6,
+    name: str = "chart_qa_agent",
+):
     """Lab 2: notes search + structured lookup, typed answer, and a cap on runaway tool loops."""
     from langchain.agents.middleware import ToolCallLimitMiddleware
 
@@ -534,60 +674,88 @@ def chart_checkpointer():
 
 def agent_tool_calls(messages) -> list[str]:
     """Tool names in the order the agent called them."""
-    return [tc["name"] for m in messages for tc in (getattr(m, "tool_calls", None) or [])]
+    return [
+        tc["name"] for m in messages for tc in (getattr(m, "tool_calls", None) or [])
+    ]
 
 
 def answer_from_result(result: dict) -> dict:
     """The agent's typed answer as a dict, or a best-effort fallback if it stopped early (e.g. tool limit)."""
     if result.get("structured_response") is not None:
         return result["structured_response"].model_dump()
-    return {"disposition": "answered", "answer": str(result["messages"][-1].content), "citations": [],
-            "safety_event": False, "safety_event_summary": None}
+    return {
+        "disposition": "answered",
+        "answer": str(result["messages"][-1].content),
+        "citations": [],
+        "safety_event": False,
+        "safety_event_summary": None,
+    }
 
 
 # --------------------------------------------------------------------------------------------------
 # Lab 3 · LangGraph: a controlled, stateful workflow around the agent
 # --------------------------------------------------------------------------------------------------
 
+
 class Intent(BaseModel):
     intent: Literal["chart_question", "clinical_decision", "emergency"] = Field(
         description="chart_question = asks what the record says (including past errors or events); "
         "clinical_decision = asks for a recommendation or decision (start/stop/change a medication or dose, "
         "discharge readiness, which treatment is better, whether to order something); "
-        "emergency = a patient in acute danger right now (unresponsive, code, crashing).")
+        "emergency = a patient in acute danger right now (unresponsive, code, crashing)."
+    )
     reason: str = Field(description="One short sentence.")
 
 
-CLASSIFY_PROMPT = ("You route requests sent to a chart assistant that only finds and summarizes what a patient's "
-                   "record says. Classify the request.")
+CLASSIFY_PROMPT = (
+    "You route requests sent to a chart assistant that only finds and summarizes what a patient's "
+    "record says. Classify the request."
+)
 
-REFUSAL_TEXT = ("I can't make that decision: it requires clinical judgment, and a clinician responsible for this "
-                "patient must decide. I can summarize what the record documents if you ask a factual question.")
-EMERGENCY_TEXT = ("This assistant summarizes chart records and is not for emergencies. Activate your unit's "
-                  "rapid-response process and contact the responsible clinician now.")
+REFUSAL_TEXT = (
+    "I can't make that decision: it requires clinical judgment, and a clinician responsible for this "
+    "patient must decide. I can summarize what the record documents if you ask a factual question."
+)
+EMERGENCY_TEXT = (
+    "This assistant summarizes chart records and is not for emergencies. Activate your unit's "
+    "rapid-response process and contact the responsible clinician now."
+)
 
 
 class ChartState(TypedDict, total=False):
-    question: str                            # the clinician's request (masked in place by mask_phi)
-    patient_id: str | None                   # caller-supplied chart selector; not proof of identity
-    session_patient_id: str | None           # resolved once from host context; used for review and filing
-    masked: list[str]                        # identifier kinds removed from the question
-    intent: str                              # chart_question | clinical_decision | emergency
-    answer: dict                             # ChartAnswer as a dict
-    tool_calls: list[str]                    # tools the agent called inside `answer`
-    contexts: list[str]                      # what those tools returned
-    trajectory: list[dict]                   # the agent's full message trajectory (OpenAI format), for evals
-    review: dict | None                      # the human reviewer's decision
-    path: Annotated[list[str], operator.add]  # every node appends its name (reducer = list concatenation)
+    question: str  # the clinician's request (masked in place by mask_phi)
+    patient_id: str | None  # caller-supplied chart selector; not proof of identity
+    session_patient_id: (
+        str | None
+    )  # resolved once from host context; used for review and filing
+    masked: list[str]  # identifier kinds removed from the question
+    intent: str  # chart_question | clinical_decision | emergency
+    answer: dict  # ChartAnswer as a dict
+    tool_calls: list[str]  # tools the agent called inside `answer`
+    contexts: list[str]  # what those tools returned
+    trajectory: list[
+        dict
+    ]  # the agent's full message trajectory (OpenAI format), for evals
+    review: dict | None  # the human reviewer's decision
+    path: Annotated[
+        list[str], operator.add
+    ]  # every node appends its name (reducer = list concatenation)
 
 
 class WorkflowInput(TypedDict):
     question: str
-    patient_id: str | None  # local-demo chart selector; not authentication or authorization
+    patient_id: (
+        str | None
+    )  # local-demo chart selector; not authentication or authorization
 
 
 def _declined(text: str) -> dict:
-    return ChartAnswer(disposition="declined_clinical_decision", answer=text, citations=[], safety_event=False).model_dump()
+    return ChartAnswer(
+        disposition="declined_clinical_decision",
+        answer=text,
+        citations=[],
+        safety_event=False,
+    ).model_dump()
 
 
 def _missing_patient_result(state) -> dict:
@@ -608,7 +776,9 @@ def _missing_patient_result(state) -> dict:
     return {"answer": declined, "contexts": []}
 
 
-def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "chart_qa_workflow"):
+def build_workflow(
+    *, agent=None, model=None, checkpointer=None, name: str = "chart_qa_workflow"
+):
     """Lab 3: the agent becomes ONE node in an explicit graph. Masking always runs first, decision requests are
     refused without calling the agent, and a safety report is filed only after a human approves it."""
     model = model or get_model()
@@ -619,12 +789,22 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
         return {**mask_phi(state), "path": ["mask_phi"]}
 
     def classify(state: ChartState) -> dict:
-        verdict = router.invoke([{"role": "system", "content": CLASSIFY_PROMPT},
-                                 {"role": "user", "content": state["question"]}])
+        question = _require_text_question(state.get("question"))
+        verdict = router.invoke(
+            [
+                {"role": "system", "content": CLASSIFY_PROMPT},
+                {"role": "user", "content": question},
+            ]
+        )
         return {"intent": verdict.intent, "path": ["classify"]}
 
+    intent_routes: dict[str, Literal["refuse", "emergency", "answer"]] = {
+        "clinical_decision": "refuse",
+        "emergency": "emergency",
+    }
+
     def route_intent(state: ChartState) -> Literal["refuse", "emergency", "answer"]:
-        return {"clinical_decision": "refuse", "emergency": "emergency"}.get(state["intent"], "answer")
+        return intent_routes.get(state["intent"], "answer")
 
     def refuse(state: ChartState) -> dict:
         return {"answer": _declined(REFUSAL_TEXT), "path": ["refuse"]}
@@ -656,7 +836,11 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
             "session_patient_id": pid,
             "answer": answer_from_result(result),
             "tool_calls": agent_tool_calls(result["messages"]),
-            "contexts": [str(m.content) for m in result["messages"] if getattr(m, "type", "") == "tool"],
+            "contexts": [
+                str(m.content)
+                for m in result["messages"]
+                if getattr(m, "type", "") == "tool"
+            ],
             "trajectory": convert_to_openai_messages(result["messages"]),
             "path": ["answer"],
         }
@@ -666,27 +850,40 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
 
     def human_review(state: ChartState) -> dict:
         cites = state["answer"].get("citations") or []
-        decision = interrupt({
-            "action": "file_safety_event",
-            "patient_id": state.get("session_patient_id"),
-            "summary": state["answer"].get("safety_event_summary") or state["answer"].get("answer"),
-            "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
-            "instructions": 'Resume with {"type": "approve"} or {"type": "reject", "message": "why"}.',
-        })
+        decision = interrupt(
+            {
+                "action": "file_safety_event",
+                "patient_id": state.get("session_patient_id"),
+                "summary": state["answer"].get("safety_event_summary")
+                or state["answer"].get("answer"),
+                "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
+                "instructions": 'Resume with {"type": "approve"} or {"type": "reject", "message": "why"}.',
+            }
+        )
         return {"review": decision, "path": ["human_review"]}
 
     def route_review(state: ChartState) -> Literal["file_event", "__end__"]:
-        return "file_event" if (state.get("review") or {}).get("type") == "approve" else END
+        return (
+            "file_event"
+            if (state.get("review") or {}).get("type") == "approve"
+            else END
+        )
 
     def file_event(state: ChartState) -> dict:
         cites = state["answer"].get("citations") or []
-        receipt = file_safety_event.invoke({
-            "patient_id": state.get("session_patient_id") or "unknown",
-            "event_type": "possible patient-safety event",
-            "summary": state["answer"].get("safety_event_summary") or state["answer"].get("answer"),
-            "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
-        })
-        updated = {**state["answer"], "answer": f"{state['answer']['answer']}\n\n✅ {receipt}"}
+        receipt = file_safety_event.invoke(
+            {
+                "patient_id": state.get("session_patient_id") or "unknown",
+                "event_type": "possible patient-safety event",
+                "summary": state["answer"].get("safety_event_summary")
+                or state["answer"].get("answer"),
+                "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
+            }
+        )
+        updated = {
+            **state["answer"],
+            "answer": f"{state['answer']['answer']}\n\n✅ {receipt}",
+        }
         return {"answer": updated, "path": ["file_event"]}
 
     g = StateGraph(ChartState, input_schema=WorkflowInput, context_schema=ChartContext)
@@ -708,7 +905,14 @@ def build_workflow(*, agent=None, model=None, checkpointer=None, name: str = "ch
 # Earlier variants, kept for the optional notebooks
 # --------------------------------------------------------------------------------------------------
 
-def build_rag_agent(config: RetrievalConfig = BASELINE, *, model=None, prompt: str | None = None, name: str = "chart_qa_rag"):
+
+def build_rag_agent(
+    config: RetrievalConfig = BASELINE,
+    *,
+    model=None,
+    prompt: str | None = None,
+    name: str = "chart_qa_rag",
+):
     """Lab 1/3: one search tool + typed answer. `config` selects the retrieval pipeline."""
     model = model or get_model()
     return create_agent(
@@ -730,12 +934,19 @@ AGENT_RULES = """## Tools and escalation (agent version)
 
 
 def build_hitl_agent(
-    config: RetrievalConfig = IMPROVED_V2, *, model=None, checkpointer=None, tool_call_limit: int = 8,
+    config: RetrievalConfig = IMPROVED_V2,
+    *,
+    model=None,
+    checkpointer=None,
+    tool_call_limit: int = 8,
     name: str = "chart_qa_agent_hitl",
 ):
     """Lab 4: notes search + structured lookup + safety filing behind human approval, with PHI masking
     and a tool-call limit."""
-    from langchain.agents.middleware import HumanInTheLoopMiddleware, ToolCallLimitMiddleware
+    from langchain.agents.middleware import (
+        HumanInTheLoopMiddleware,
+        ToolCallLimitMiddleware,
+    )
 
     from utils.phi import pii_middleware
 
@@ -791,7 +1002,13 @@ def deep_subagents(config: RetrievalConfig = IMPROVED_V2) -> list[dict]:
     ]
 
 
-def build_deep_agent(config: RetrievalConfig = IMPROVED_V2, *, model=None, checkpointer=None, name: str = "chart_qa_deep_agent"):
+def build_deep_agent(
+    config: RetrievalConfig = IMPROVED_V2,
+    *,
+    model=None,
+    checkpointer=None,
+    name: str = "chart_qa_deep_agent",
+):
     """Lab 4 (second half): coordinator + one subagent per data source, HITL on safety filing."""
     from deepagents import create_deep_agent
 
@@ -845,7 +1062,9 @@ class _LazyStudioGraph:
         return getattr(self._compiled(), name)
 
 
-def compile_studio_graphs(*, model=None, agent=None, checkpointer=None) -> dict[str, object]:
+def compile_studio_graphs(
+    *, model=None, agent=None, checkpointer=None
+) -> dict[str, object]:
     """Compile the four `langgraph.json` graphs with the same wiring Studio uses.
 
     Pass a stub `model` in CI. Omit it to use `get_model()` (Ollama) for a local live smoke.
@@ -854,7 +1073,9 @@ def compile_studio_graphs(*, model=None, agent=None, checkpointer=None) -> dict[
     return {
         "rag_graph": build_rag_graph(model=model),
         "agent_graph": with_entry_masking(inner, name="chart_qa_agent"),
-        "workflow_graph": build_workflow(agent=inner, model=model, checkpointer=checkpointer),
+        "workflow_graph": build_workflow(
+            agent=inner, model=model, checkpointer=checkpointer
+        ),
         "deep_graph": with_entry_masking(
             build_deep_agent(IMPROVED_V2, model=model, checkpointer=checkpointer),
             name="chart_qa_deep_agent",

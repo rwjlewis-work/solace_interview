@@ -5,7 +5,7 @@ from _cells import SETUP, code, md
 FILENAME = "00_setup_check.ipynb"
 
 CELLS = [
-md("""
+    md("""
 # 00 · Setup check
 
 **Northfield Health chart assistant** (synthetic data only) · **Agenda slot:** before 9:00 / end of the RAG talk · **Time box:** 10 min
@@ -19,20 +19,24 @@ Prefer a terminal? `uv run python scripts/check_setup.py` runs the same checks w
 
 > Everything in this lab is **synthetic / fictional**: no real patients, PHI, medications, or clinical guidance.
 """),
-md("## 1. Load the environment\n\nThis cell **fails loudly** if `WORKSHOP_USER` is unset. Fix `.env`, restart the kernel, and re-run."),
-code(SETUP),
-md("## 2. Chat model call"),
-code('''from utils.models import get_model
+    md(
+        "## 1. Load the environment\n\nThis cell **fails loudly** if `WORKSHOP_USER` is unset. Fix `.env`, restart the kernel, and re-run."
+    ),
+    code(SETUP),
+    md("## 2. Chat model call"),
+    code("""from utils.models import get_model
 
 reply = get_model().invoke("Reply with the single word: ready")
-print(LAB["model"], "→", reply.content)'''),
-md("## 3. Embeddings call"),
-code('''from utils.models import get_embeddings
+print(LAB["model"], "→", reply.content)"""),
+    md("## 3. Embeddings call"),
+    code("""from utils.models import get_embeddings
 
 vector = get_embeddings().embed_query("most recent creatinine")
-print(LAB["embeddings"], "→ dimension", len(vector))'''),
-md("## 4. LangSmith key and a trace that lands\n\nWe trace one tiny function, then read it back by ID. If this passes, open the printed link: that's **your** project."),
-code('''import time
+print(LAB["embeddings"], "→ dimension", len(vector))"""),
+    md(
+        "## 4. LangSmith key and a trace that lands\n\nWe trace one tiny function, then read it back by ID. If this passes, open the printed link: that's **your** project."
+    ),
+    code("""import time
 import uuid
 
 from langsmith import Client, traceable
@@ -57,13 +61,13 @@ for _ in range(20):
 else:
     raise TimeoutError("Trace did not land. Check LANGSMITH_API_KEY / LANGSMITH_WORKSPACE_ID.")
 print("✅ trace landed in", LAB["langsmith_project"])
-print("🔗", client.get_run_url(run=run))'''),
-md("## 5. The same checks as one command"),
-code('''import subprocess
+print("🔗", client.get_run_url(run=run))"""),
+    md("## 5. The same checks as one command"),
+    code("""import subprocess
 import sys
 
-print(subprocess.run([sys.executable, str(_root / "scripts" / "check_setup.py")], capture_output=True, text=True).stdout)'''),
-md("""
+print(subprocess.run([sys.executable, str(_root / "scripts" / "check_setup.py")], capture_output=True, text=True).stdout)"""),
+    md("""
 ## What you just learned
 
 - Every notebook starts with `init_lab()`: it loads `.env`, enforces `WORKSHOP_USER`, and sends traces to **your** project (`chart-qa-<you>`).

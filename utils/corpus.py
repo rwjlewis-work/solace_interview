@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -78,7 +79,13 @@ def split_sections(body: str) -> list[Section]:
         out.append(Section("header", "header", head))
     for part in parts[1:]:
         heading, _, text = part.partition("\n")
-        out.append(Section(slugify(heading), heading.strip(), f"## {heading.strip()}\n{text.strip()}"))
+        out.append(
+            Section(
+                slugify(heading),
+                heading.strip(),
+                f"## {heading.strip()}\n{text.strip()}",
+            )
+        )
     return out
 
 
@@ -88,7 +95,7 @@ def parse_doc(path: Path) -> ChartDoc:
     if not m:
         raise ValueError(f"{path} has no front matter")
     meta = yaml.safe_load(m.group(1))
-    body = raw[m.end():].strip()
+    body = raw[m.end() :].strip()
     title_match = re.search(r"(?m)^# (.+)$", body)
     return ChartDoc(
         doc_id=str(meta["doc_id"]),
@@ -166,9 +173,46 @@ def fhir_record_path(patient_id: object) -> Path:
     return path
 
 
-@lru_cache(maxsize=None)
+_FHIR_CACHE: dict[str, tuple[int, int, dict]] = {}
+_FHIR_CACHE_LOCK = threading.Lock()
+
+
+def _clear_fhir_cache() -> None:
+    with _FHIR_CACHE_LOCK:
+        _FHIR_CACHE.clear()
+
+
 def load_fhir(patient_id: str) -> dict:
-    return json.loads(fhir_record_path(patient_id).read_text())
+    """Load a roster patient's FHIR-style JSON.
+
+    Cached in process, keyed by the file's modification time and size. An edit,
+    replacement, or deletion is visible on the next call without restarting.
+    """
+    path = fhir_record_path(patient_id)
+    pid = path.stem
+    try:
+        stat = path.stat()
+    except FileNotFoundError as exc:
+        with _FHIR_CACHE_LOCK:
+            _FHIR_CACHE.pop(pid, None)
+        raise KeyError(f"No structured record for {pid!r}") from exc
+    with _FHIR_CACHE_LOCK:
+        cached = _FHIR_CACHE.get(pid)
+        if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            return cached[2]
+    record = json.loads(path.read_text())
+    try:
+        after = path.stat()
+    except FileNotFoundError as exc:
+        with _FHIR_CACHE_LOCK:
+            _FHIR_CACHE.pop(pid, None)
+        raise KeyError(f"No structured record for {pid!r}") from exc
+    with _FHIR_CACHE_LOCK:
+        _FHIR_CACHE[pid] = (after.st_mtime_ns, after.st_size, record)
+    return record
+
+
+load_fhir.cache_clear = _clear_fhir_cache  # type: ignore[attr-defined]
 
 
 def load_policy(name: str) -> str:

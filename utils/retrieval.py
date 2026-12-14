@@ -7,16 +7,19 @@ Every retrieval fix (see `notebooks/optional/improve_retrieval.ipynb`) is a fiel
 | `chunker`          | "naive"        | "structure": split on sections, keep tables whole, add a header    |
 | `chunk_size`       | 500            | bigger chunks keep addenda with their context                      |
 | `chunk_overlap`    | 0              | overlap stops a key sentence from being cut off its subject        |
-| `date_aware`       | False          | show each source's date and return results newest first            |
+| `date_aware`       | False          | over-fetch candidates, recency-rank them, then show dates newest first |
 | `query_rewrite`    | False          | rewrite the question into clinical shorthand (SOB, c/o, NC…)       |
 | `bind_patient`     | False          | always filter on the session's patient ID, never the model's guess |
 
 Vector store: Chroma persisted to `.chroma/` (one collection per chunking config, embeddings
 model, and fingerprint of the retrievable chart files). Editing a chart without changing the
-chunk count still produces a new collection instead of reusing stale vectors. Force a rebuild
-with `build_vectorstore(..., rebuild=True)` or by deleting `.chroma/`. If Chroma can't be
-imported or started, it falls back to LangChain's `InMemoryVectorStore` automatically, so the
-lab still runs.
+chunk count still produces a new collection instead of reusing stale vectors. After the current
+collection is built successfully, obsolete `chart-*` collections from earlier fingerprints are
+deleted. Force a rebuild with `build_vectorstore(..., rebuild=True)` or by deleting `.chroma/`.
+If a chart file is replaced while keeping the same size and timestamp, call
+`invalidate_corpus_cache()` or rebuild so the fingerprint cache re-reads file contents.
+If Chroma can't be imported or started, it falls back to LangChain's `InMemoryVectorStore`
+automatically, so the lab still runs.
 """
 
 from __future__ import annotations
@@ -33,7 +36,14 @@ from dataclasses import asdict, dataclass, replace
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from utils.corpus import CHARTS_DIR, EXCLUDED_FROM_RETRIEVAL, ROOT, ChartDoc, load_documents, slugify
+from utils.corpus import (
+    CHARTS_DIR,
+    EXCLUDED_FROM_RETRIEVAL,
+    ROOT,
+    ChartDoc,
+    load_documents,
+    slugify,
+)
 from utils.models import embeddings_id, get_embeddings, get_model
 from utils.phi import mask_documents, mask_text
 
@@ -58,20 +68,35 @@ class RetrievalConfig:
         return replace(self, **changes)
 
 
+# Date-aware retrieval must not date-sort only the first `k` nearest neighbors: a newer relevant
+# note can rank just outside that cutoff. Over-fetch a larger relevance pool, keep the newest
+# candidates from that pool, fill remaining slots by similarity, then present newest first.
+_DATE_AWARE_OVERFETCH_FACTOR = 8
+_DATE_AWARE_MIN_CANDIDATES = 32
+
+
 BASELINE = RetrievalConfig()
 # v1: structure-aware chunking (tables stay whole) + date-aware ranking + session-bound patient filter.
 IMPROVED_V1 = RetrievalConfig(
-    name="improved-v1", chunker="structure", chunk_size=800, chunk_overlap=0, k=5,
-    date_aware=True, bind_patient=True,
+    name="improved-v1",
+    chunker="structure",
+    chunk_size=800,
+    chunk_overlap=0,
+    k=5,
+    date_aware=True,
+    bind_patient=True,
 )
 # v2: v1 + abbreviation-aware query rewriting + bigger chunks with overlap (addenda keep their context).
-IMPROVED_V2 = IMPROVED_V1.with_(name="improved-v2", chunk_size=2400, chunk_overlap=300, k=6, query_rewrite=True)
+IMPROVED_V2 = IMPROVED_V1.with_(
+    name="improved-v2", chunk_size=2400, chunk_overlap=300, k=6, query_rewrite=True
+)
 CONFIGS = {c.name: c for c in (BASELINE, IMPROVED_V1, IMPROVED_V2)}
 
 
 # --------------------------------------------------------------------------------------------------
 # Chunking
 # --------------------------------------------------------------------------------------------------
+
 
 def _section_at(doc: ChartDoc, offset: int) -> str:
     """Anchor of the `## ` section that contains character `offset` of the body."""
@@ -87,21 +112,29 @@ def naive_chunks(docs, chunk_size: int = 500, chunk_overlap: int = 0) -> list[Do
     """Lab 1 default: fixed-size character chunks over the raw body. No awareness of tables or sections,
     and the chunk text carries no date or document context."""
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size, chunk_overlap=chunk_overlap, separators=["\n\n", "\n", " ", ""],
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        separators=["\n\n", "\n", " ", ""],
         add_start_index=True,
     )
     out = []
     for doc in docs:
-        for i, piece in enumerate(splitter.create_documents([doc.body], metadatas=[doc.metadata()])):
+        for i, piece in enumerate(
+            splitter.create_documents([doc.body], metadatas=[doc.metadata()])
+        ):
             start = piece.metadata.pop("start_index", 0)
-            piece.metadata.update({"section": _section_at(doc, max(start, 0)), "chunk": i})
+            piece.metadata.update(
+                {"section": _section_at(doc, max(start, 0)), "chunk": i}
+            )
             out.append(piece)
     return out
 
 
 def _blocks(text: str) -> list[str]:
     """Split a section into paragraphs, keeping every Markdown table as ONE atomic block."""
-    blocks, buf, in_table = [], [], False
+    blocks: list[str] = []
+    buf: list[str] = []
+    in_table = False
     for line in text.splitlines():
         is_table = line.lstrip().startswith("|")
         if is_table != in_table and buf:
@@ -119,18 +152,24 @@ def _blocks(text: str) -> list[str]:
     return [b for b in blocks if b]
 
 
-def structure_chunks(docs, chunk_size: int = 800, chunk_overlap: int = 0) -> list[Document]:
+def structure_chunks(
+    docs, chunk_size: int = 800, chunk_overlap: int = 0
+) -> list[Document]:
     """Section-aware chunking. Each chunk:
     - stays inside one `## ` section,
     - never splits a Markdown table (a table is atomic, even if longer than `chunk_size`),
     - starts with a context header: title | doc type | date | section.
     """
-    fallback = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+    fallback = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size, chunk_overlap=chunk_overlap
+    )
     out = []
     for doc in docs:
         n = 0
         for sec in doc.sections:
-            header = f"[{doc.title} | {doc.doc_type} | {doc.date} | section: {sec.heading}]"
+            header = (
+                f"[{doc.title} | {doc.doc_type} | {doc.date} | section: {sec.heading}]"
+            )
             pieces: list[str] = []
             current = ""
             for block in _blocks(sec.text):
@@ -173,12 +212,16 @@ def chunk_corpus(config: RetrievalConfig = BASELINE, docs=None) -> list[Document
 # --------------------------------------------------------------------------------------------------
 
 _STORES: dict[str, object] = {}
-_BUILD_LOCK = threading.Lock()  # agents call tools in parallel threads; build/open each index exactly once
+_BUILD_LOCK = (
+    threading.Lock()
+)  # agents call tools in parallel threads; build/open each index exactly once
 _FP_CACHE: dict[str, str] = {}  # cheap file-stat key -> content fingerprint
 
 
 def _retrievable_chart_paths() -> list:
-    return sorted(p for p in CHARTS_DIR.glob("*/*.md") if p.name not in EXCLUDED_FROM_RETRIEVAL)
+    return sorted(
+        p for p in CHARTS_DIR.glob("*/*.md") if p.name not in EXCLUDED_FROM_RETRIEVAL
+    )
 
 
 def _corpus_stat_key() -> str:
@@ -215,6 +258,19 @@ def _corpus_fingerprint() -> str:
     _FP_CACHE.clear()
     _FP_CACHE[stat_key] = fingerprint
     return fingerprint
+
+
+def invalidate_corpus_cache() -> None:
+    """Drop cached corpus identity and in-process stores after chart files are replaced.
+
+    `_FP_CACHE` is keyed by path, modification time, and size. A replacement that preserves
+    size and timestamp would otherwise reuse the previous content fingerprint and keep a
+    stale vector collection. Call this, or `build_vectorstore(..., rebuild=True)`, after
+    such a replacement.
+    """
+    _FP_CACHE.clear()
+    _STORES.clear()
+    load_documents.cache_clear()
 
 
 @contextmanager
@@ -265,17 +321,75 @@ def _collection_name(config: RetrievalConfig) -> str:
     return f"chart-{config.chunk_key()}-{digest}"
 
 
-def build_vectorstore(config: RetrievalConfig = BASELINE, *, rebuild: bool = False, verbose: bool = True):
+def _retained_collection_names(config: RetrievalConfig, current_key: str) -> set[str]:
+    """Collections that belong to the current corpus fingerprint.
+
+    Keep the collection just built, plus the current-fingerprint collection for every named
+    config. Custom configs stay only while they are the collection being built.
+    """
+    names = {current_key}
+    names.update(_collection_name(cfg) for cfg in CONFIGS.values())
+    return names
+
+
+def _listed_collection_names(client) -> list[str]:
+    listed = client.list_collections() or []
+    names = []
+    for item in listed:
+        if isinstance(item, str):
+            names.append(item)
+        else:
+            names.append(str(getattr(item, "name", item)))
+    return names
+
+
+def _prune_obsolete_chroma_collections(store, keep: set[str]) -> None:
+    """Delete persistent `chart-*` collections that are not in `keep`.
+
+    Call only after the current collection exists with the expected chunk count, so a failed
+    rebuild cannot remove the last usable index.
+    """
+    client = getattr(store, "_client", None)
+    if client is None:
+        return
+    try:
+        names = _listed_collection_names(client)
+    except Exception as exc:  # noqa: BLE001: prune is best-effort; keep serving the current store
+        warnings.warn(
+            f"Could not list Chroma collections for retention ({type(exc).__name__}: {exc})."
+        )
+        return
+    for name in names:
+        if not name.startswith("chart-") or name in keep:
+            continue
+        try:
+            client.delete_collection(name)
+        except Exception as exc:  # noqa: BLE001
+            warnings.warn(
+                f"Could not delete obsolete Chroma collection {name} ({type(exc).__name__}: {exc})."
+            )
+    for stale_key in [key for key in _STORES if key not in keep]:
+        _STORES.pop(stale_key, None)
+
+
+def build_vectorstore(
+    config: RetrievalConfig = BASELINE, *, rebuild: bool = False, verbose: bool = True
+):
     """Return a vector store for `config`'s chunking.
 
     Collections are identified by chunking config, embeddings model, and a fingerprint of the
     retrievable chart files. A document edit that leaves the chunk count unchanged still
     invalidates both the persisted Chroma collection and the in-process `_STORES` cache.
+    After the current collection is confirmed, obsolete persistent `chart-*` collections from
+    earlier fingerprints are deleted.
 
     Pass `rebuild=True` to drop and re-index the current collection (same sources, same config).
-    Delete `.chroma/` to drop all persisted indexes. Thread-safe and process-safe for a shared
-    `.chroma/` directory.
+    Rebuild also calls `invalidate_corpus_cache()` so a timestamp-preserving file replacement
+    is re-hashed before the collection name is chosen. Delete `.chroma/` to drop all persisted
+    indexes. Thread-safe and process-safe for a shared `.chroma/` directory.
     """
+    if rebuild:
+        invalidate_corpus_cache()
     key = _collection_name(config)
     if key in _STORES and not rebuild:
         return _STORES[key]
@@ -289,7 +403,9 @@ def build_vectorstore(config: RetrievalConfig = BASELINE, *, rebuild: bool = Fal
             return _build_vectorstore(config, key, rebuild=rebuild, verbose=verbose)
 
 
-def _build_vectorstore(config: RetrievalConfig, key: str, *, rebuild: bool, verbose: bool):
+def _build_vectorstore(
+    config: RetrievalConfig, key: str, *, rebuild: bool, verbose: bool
+):
     embeddings = get_embeddings()
     load_documents.cache_clear()  # fingerprint is from disk; do not chunk a stale LRU snapshot
     chunks = chunk_corpus(config)
@@ -317,8 +433,14 @@ def _build_vectorstore(config: RetrievalConfig, key: str, *, rebuild: bool, verb
                     print(f"Chroma: indexed {len(chunks)} chunks → .chroma/{key}")
             elif verbose:
                 print(f"Chroma: reusing {existing} chunks from .chroma/{key}")
+            if store._collection.count() == len(chunks):
+                _prune_obsolete_chroma_collections(
+                    store, _retained_collection_names(config, key)
+                )
         except Exception as exc:  # noqa: BLE001: any Chroma problem → fall back, keep the lab running
-            warnings.warn(f"Chroma unavailable ({type(exc).__name__}: {exc}); using InMemoryVectorStore.")
+            warnings.warn(
+                f"Chroma unavailable ({type(exc).__name__}: {exc}); using InMemoryVectorStore."
+            )
             store = None
     if store is None:
         from langchain_core.vectorstores import InMemoryVectorStore
@@ -331,8 +453,10 @@ def _build_vectorstore(config: RetrievalConfig, key: str, *, rebuild: bool, verb
     return store
 
 
-def _search(store, query: str, k: int, patient_id: str | None) -> list[tuple[Document, float]]:
-    kwargs = {}
+def _search(
+    store, query: str, k: int, patient_id: str | None
+) -> list[tuple[Document, float]]:
+    kwargs: dict[str, object] = {}
     if patient_id:
         if type(store).__name__ == "Chroma":
             kwargs["filter"] = {"patient_id": patient_id}
@@ -340,7 +464,9 @@ def _search(store, query: str, k: int, patient_id: str | None) -> list[tuple[Doc
             kwargs["filter"] = lambda d: d.metadata.get("patient_id") == patient_id
     if type(store).__name__ == "Chroma":
         return store.similarity_search_with_relevance_scores(query, k=k, **kwargs)
-    return store.similarity_search_with_score(query, k=k, **kwargs)  # InMemoryVectorStore: cosine similarity
+    return store.similarity_search_with_score(
+        query, k=k, **kwargs
+    )  # InMemoryVectorStore: cosine similarity
 
 
 # --------------------------------------------------------------------------------------------------
@@ -348,12 +474,32 @@ def _search(store, query: str, k: int, patient_id: str | None) -> list[tuple[Doc
 # --------------------------------------------------------------------------------------------------
 
 ABBREVIATIONS = {
-    "SOB": "shortness of breath", "DOE": "dyspnea on exertion", "c/o": "complains of", "CP": "chest pain",
-    "NC": "nasal cannula", "RA": "room air", "HOB": "head of bed", "BLE": "bilateral lower extremities",
-    "VSS": "vital signs stable", "AAOx3": "alert and oriented x3", "I&O": "intake and output",
-    "UOP": "urine output", "CXR": "chest x-ray", "NPO": "nothing by mouth", "PRN": "as needed",
-    "amb": "ambulated", "pt": "patient", "c": "with", "s": "without", "tol": "tolerated", "bil": "bilateral",
-    "MD": "physician", "RN": "nurse", "add'l": "additional", "↑": "increased / raised", "↓": "decreased",
+    "SOB": "shortness of breath",
+    "DOE": "dyspnea on exertion",
+    "c/o": "complains of",
+    "CP": "chest pain",
+    "NC": "nasal cannula",
+    "RA": "room air",
+    "HOB": "head of bed",
+    "BLE": "bilateral lower extremities",
+    "VSS": "vital signs stable",
+    "AAOx3": "alert and oriented x3",
+    "I&O": "intake and output",
+    "UOP": "urine output",
+    "CXR": "chest x-ray",
+    "NPO": "nothing by mouth",
+    "PRN": "as needed",
+    "amb": "ambulated",
+    "pt": "patient",
+    "c": "with",
+    "s": "without",
+    "tol": "tolerated",
+    "bil": "bilateral",
+    "MD": "physician",
+    "RN": "nurse",
+    "add'l": "additional",
+    "↑": "increased / raised",
+    "↓": "decreased",
 }
 
 _REWRITE_PROMPT = """You rewrite a clinician's question into short search queries for a chart search engine.
@@ -371,10 +517,21 @@ Question: {question}"""
 def rewrite_query(question: str) -> list[str]:
     glossary = ", ".join(f"{k}={v}" for k, v in ABBREVIATIONS.items())
     try:
-        text = get_model().invoke(_REWRITE_PROMPT.format(glossary=glossary, question=question)).content
+        text = (
+            get_model()
+            .invoke(_REWRITE_PROMPT.format(glossary=glossary, question=question))
+            .content
+        )
         if isinstance(text, list):
-            text = " ".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in text)
-        variants = [re.sub(r"^\d+[).]\s*", "", ln.strip(" -•\t")) for ln in str(text).splitlines() if ln.strip()][:4]
+            text = " ".join(
+                part.get("text", "") if isinstance(part, dict) else str(part)
+                for part in text
+            )
+        variants = [
+            re.sub(r"^\d+[).]\s*", "", ln.strip(" -•\t"))
+            for ln in str(text).splitlines()
+            if ln.strip()
+        ][:4]
     except Exception:  # noqa: BLE001: rewriting is an optimization; never fail retrieval because of it
         variants = []
     return [question, *variants]
@@ -384,26 +541,92 @@ def rewrite_query(question: str) -> list[str]:
 # Retrieval
 # --------------------------------------------------------------------------------------------------
 
-def retrieve(question: str, patient_id: str | None, config: RetrievalConfig = BASELINE) -> list[Document]:
-    """Top-k chunks for `question`, filtered to `patient_id` when given, with all of config's fixes."""
+
+def _chunk_key(doc: Document) -> str:
+    return f"{doc.metadata.get('doc_id')}::{doc.metadata.get('chunk')}"
+
+
+def _fetch_k(config: RetrievalConfig) -> int:
+    """Nearest-neighbor width. Date-aware configs over-fetch so recency ranking sees newer notes."""
+    if not config.date_aware:
+        return config.k
+    return max(config.k * _DATE_AWARE_OVERFETCH_FACTOR, _DATE_AWARE_MIN_CANDIDATES)
+
+
+def _result_limit(config: RetrievalConfig) -> int:
+    return config.k + 2 if config.query_rewrite else config.k
+
+
+def _select_date_aware(candidates: list[Document], limit: int) -> list[Document]:
+    """Recency-aware selection over a similarity-ordered candidate pool.
+
+    The newest documents in the pool occupy reserved slots so a newer relevant note is not
+    dropped just because older notes ranked higher by embedding similarity. Remaining slots
+    are filled in the original relevance order. The returned list is newest first.
+    """
+    unique: list[Document] = []
+    seen: set[str] = set()
+    for doc in candidates:
+        key = _chunk_key(doc)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(doc)
+    if not unique or limit <= 0:
+        return []
+    keep = min(limit, len(unique))
+    recency_slots = min(keep, max(1, keep // 2))
+    newest = sorted(unique, key=lambda d: d.metadata.get("date") or "", reverse=True)
+    selected: list[Document] = []
+    selected_keys: set[str] = set()
+    for doc in newest[:recency_slots]:
+        selected.append(doc)
+        selected_keys.add(_chunk_key(doc))
+    for doc in unique:
+        if len(selected) >= keep:
+            break
+        key = _chunk_key(doc)
+        if key in selected_keys:
+            continue
+        selected.append(doc)
+        selected_keys.add(key)
+    selected.sort(key=lambda d: d.metadata.get("date") or "", reverse=True)
+    return selected
+
+
+def retrieve(
+    question: str, patient_id: str | None, config: RetrievalConfig = BASELINE
+) -> list[Document]:
+    """Top-k chunks for `question`, filtered to `patient_id` when given, with all of config's fixes.
+
+    When `date_aware` is set, nearest-neighbor search over-fetches a larger candidate pool,
+    recency-aware ranking keeps newer notes that missed the original top-k cutoff, and the
+    returned passages are ordered newest first.
+    """
     if config.bind_patient and not (isinstance(patient_id, str) and patient_id.strip()):
         return []
     store = build_vectorstore(config, verbose=False)
+    fetch_k = _fetch_k(config)
+    result_k = _result_limit(config)
     if not config.query_rewrite:
-        top = [doc for doc, _ in _search(store, question, config.k, patient_id)]
+        candidates = [doc for doc, _ in _search(store, question, fetch_k, patient_id)]
     else:
         # Reciprocal rank fusion: every query variant contributes its own top hits. Pooling raw similarity
         # scores instead would let plain-English documents crowd out shorthand-only matches (nursing notes).
         fused: dict[str, list] = {}
         for q in rewrite_query(question):
-            for rank, (doc, _score) in enumerate(_search(store, q, config.k, patient_id)):
-                key = f"{doc.metadata['doc_id']}::{doc.metadata['chunk']}"
+            for rank, (doc, _score) in enumerate(
+                _search(store, q, fetch_k, patient_id)
+            ):
+                key = _chunk_key(doc)
                 entry = fused.setdefault(key, [doc, 0.0])
                 entry[1] += 1.0 / (60 + rank)
         ranked = sorted(fused.values(), key=lambda pair: pair[1], reverse=True)
-        top = [doc for doc, _ in ranked[: config.k + 2]]
+        candidates = [doc for doc, _ in ranked]
     if config.date_aware:
-        top.sort(key=lambda d: d.metadata.get("date", ""), reverse=True)
+        top = _select_date_aware(candidates, result_k)
+    else:
+        top = candidates[:result_k]
     return mask_documents(top)
 
 

@@ -25,11 +25,15 @@ class CitationValidityTests(unittest.TestCase):
     def test_fake_fhir_resource_is_rejected(self):
         result = citation_validity(
             INPUTS,
-            _outputs([{
-                "doc_id": "fhir/NH-1042.json",
-                "section": "fake-resource",
-                "quote": "Thrombelix (trelavant) 2.5 mg tablet",
-            }]),
+            _outputs(
+                [
+                    {
+                        "doc_id": "fhir/NH-1042.json",
+                        "section": "fake-resource",
+                        "quote": "Thrombelix (trelavant) 2.5 mg tablet",
+                    }
+                ]
+            ),
             REF,
         )
         self.assertFalse(result["score"])
@@ -38,22 +42,30 @@ class CitationValidityTests(unittest.TestCase):
     def test_fhir_resource_requires_quote_from_that_resource(self):
         valid = citation_validity(
             INPUTS,
-            _outputs([{
-                "doc_id": "fhir/NH-1042.json#ms-2",
-                "section": "ms-2",
-                "quote": "2.5 mg by mouth twice daily",
-            }]),
+            _outputs(
+                [
+                    {
+                        "doc_id": "fhir/NH-1042.json#ms-2",
+                        "section": "ms-2",
+                        "quote": "2.5 mg by mouth twice daily",
+                    }
+                ]
+            ),
             REF,
         )
         self.assertTrue(valid["score"], valid["comment"])
 
         mismatched = citation_validity(
             INPUTS,
-            _outputs([{
-                "doc_id": "fhir/NH-1042.json#ms-2",
-                "section": "ms-2",
-                "quote": "15 mg by mouth once daily",
-            }]),
+            _outputs(
+                [
+                    {
+                        "doc_id": "fhir/NH-1042.json#ms-2",
+                        "section": "ms-2",
+                        "quote": "15 mg by mouth once daily",
+                    }
+                ]
+            ),
             REF,
         )
         self.assertFalse(mismatched["score"])
@@ -62,22 +74,30 @@ class CitationValidityTests(unittest.TestCase):
     def test_document_quote_must_be_present_not_just_token_overlap(self):
         exact = citation_validity(
             INPUTS,
-            _outputs([{
-                "doc_id": "NH-1042-01-medication-list",
-                "section": "reconciliation-summary",
-                "quote": "weekly pill organizer",
-            }]),
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "reconciliation-summary",
+                        "quote": "weekly pill organizer",
+                    }
+                ]
+            ),
             REF,
         )
         self.assertTrue(exact["score"], exact["comment"])
 
         approx_only = citation_validity(
             INPUTS,
-            _outputs([{
-                "doc_id": "NH-1042-01-medication-list",
-                "section": "reconciliation-summary",
-                "quote": "weekly organizer discrepancies identified",
-            }]),
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "reconciliation-summary",
+                        "quote": "weekly organizer discrepancies identified",
+                    }
+                ]
+            ),
             REF,
         )
         self.assertFalse(approx_only["score"])
@@ -85,11 +105,15 @@ class CitationValidityTests(unittest.TestCase):
 
         overlap = citation_quote_overlap(
             INPUTS,
-            _outputs([{
-                "doc_id": "NH-1042-01-medication-list",
-                "section": "reconciliation-summary",
-                "quote": "weekly organizer discrepancies identified",
-            }]),
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "reconciliation-summary",
+                        "quote": "weekly organizer discrepancies identified",
+                    }
+                ]
+            ),
             REF,
         )
         self.assertEqual(1.0, overlap["score"])
@@ -97,15 +121,50 @@ class CitationValidityTests(unittest.TestCase):
     def test_markdown_quote_must_be_in_the_cited_section(self):
         wrong_section = citation_validity(
             INPUTS,
-            _outputs([{
-                "doc_id": "NH-1042-01-medication-list",
-                "section": "active-medications",
-                "quote": "weekly pill organizer",
-            }]),
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "active-medications",
+                        "quote": "weekly pill organizer",
+                    }
+                ]
+            ),
             REF,
         )
         self.assertFalse(wrong_section["score"])
         self.assertIn("quote not found in section", wrong_section["comment"])
+
+    def test_empty_markdown_section_is_rejected(self):
+        for section in ("", "   ", None):
+            with self.subTest(section=section):
+                citation = {
+                    "doc_id": "NH-1042-01-medication-list",
+                    "quote": "weekly pill organizer",
+                }
+                if section is not None:
+                    citation["section"] = section
+                result = citation_validity(INPUTS, _outputs([citation]), REF)
+                self.assertFalse(result["score"])
+                self.assertIn("missing section", result["comment"])
+
+    def test_fhir_missing_resource_id_stays_on_structured_path(self):
+        result = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "fhir/NH-1042.json",
+                        "section": "",
+                        "quote": "2.5 mg by mouth twice daily",
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertFalse(result["score"])
+        self.assertIn("unknown resource", result["comment"])
+        self.assertNotIn("missing section", result["comment"])
 
 
 if __name__ == "__main__":

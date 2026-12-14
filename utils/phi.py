@@ -25,9 +25,16 @@ from typing import Any
 
 from utils.corpus import roster
 
-_HONORIFIC_NAME = re.compile(r"\b(?:Mr|Mrs|Ms|Miss|Mx)\.?\s+[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?(?:\s+[A-Z][a-z]+)?")
-_NAMED_PATIENT = re.compile(r"\b(?:patient|pt)\s+(?:named\s+)?([A-Z][a-z]+\s+[A-Z][a-z]+)\b")
-_MRN = re.compile(r"\b(?:MRN|medical record (?:number|no\.?)|record #)\s*[:#]?\s*[A-Z]{0,3}-?\d{5,12}\b", re.IGNORECASE)
+_HONORIFIC_NAME = re.compile(
+    r"\b(?:Mr|Mrs|Ms|Miss|Mx)\.?\s+[A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?(?:\s+[A-Z][a-z]+)?"
+)
+_NAMED_PATIENT = re.compile(
+    r"\b(?:patient|pt)\s+(?:named\s+)?([A-Z][a-z]+\s+[A-Z][a-z]+)\b"
+)
+_MRN = re.compile(
+    r"\b(?:MRN|medical record (?:number|no\.?)|record #)\s*[:#]?\s*[A-Z]{0,3}-?\d{5,12}\b",
+    re.IGNORECASE,
+)
 _BARE_LONG_NUMBER = re.compile(r"(?<![\w-])\d{7,12}(?![\w-])")
 _DOB = re.compile(
     r"\b(?:DOB|D\.O\.B\.?|date of birth|born(?: on)?)\s*[:\-]?\s*"
@@ -40,7 +47,12 @@ _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 def _matches(pattern: re.Pattern, text: str, kind: str, group: int = 0) -> list[dict]:
     return [
-        {"type": kind, "value": m.group(group), "start": m.start(group), "end": m.end(group)}
+        {
+            "type": kind,
+            "value": m.group(group),
+            "start": m.start(group),
+            "end": m.end(group),
+        }
         for m in pattern.finditer(text)
     ]
 
@@ -50,9 +62,13 @@ def _roster_name_pattern() -> re.Pattern:
     for rec in roster().values():
         first, last = rec["name"].split(" ", 1)
         names.add(re.escape(rec["name"]))
-        names.add(re.escape(last))  # surnames alone (e.g. "the Hale chart") are identifying too
+        names.add(
+            re.escape(last)
+        )  # surnames alone (e.g. "the Hale chart") are identifying too
         names.add(re.escape(first) + r"\s+" + re.escape(last[0]) + r"\.?")
-    return re.compile(r"\b(?:" + "|".join(sorted(names, key=len, reverse=True)) + r")\b")
+    return re.compile(
+        r"\b(?:" + "|".join(sorted(names, key=len, reverse=True)) + r")\b"
+    )
 
 
 def detect_name(text: str) -> list[dict]:
@@ -63,7 +79,9 @@ def detect_name(text: str) -> list[dict]:
 
 
 def detect_mrn(text: str) -> list[dict]:
-    return _dedupe(_matches(_MRN, text, "mrn") + _matches(_BARE_LONG_NUMBER, text, "mrn"))
+    return _dedupe(
+        _matches(_MRN, text, "mrn") + _matches(_BARE_LONG_NUMBER, text, "mrn")
+    )
 
 
 def detect_dob(text: str) -> list[dict]:
@@ -172,13 +190,48 @@ def content_has_non_text(content: Any) -> bool:
         nested = content.get("content")
         if isinstance(nested, (str, list, tuple, Mapping)):
             return content_has_non_text(nested)
-        return not isinstance(content.get("text"), str) and content.get("type") not in {None, "text"}
+        return not isinstance(content.get("text"), str) and content.get("type") not in {
+            None,
+            "text",
+        }
     return content is not None and not isinstance(content, str)
 
 
+def question_is_non_text(question: Any) -> bool:
+    """True unless `question` is absent or a plain string.
+
+    Graph schemas declare `question: str`, but TypedDict does not validate runtime
+    values. A list of content blocks, including image blocks, is not text and
+    cannot be identifier-masked by `mask_text`.
+    """
+    if question is None:
+        return False
+    if not isinstance(question, str):
+        return True
+    return content_has_non_text(question)
+
+
+def _message_has_non_text(message: Any) -> bool:
+    content = _message_content(message)
+    if content_has_non_text(content):
+        return True
+    if isinstance(message, Mapping) and "content" not in message:
+        return content_has_non_text(message)
+    return False
+
+
 def state_has_non_text(state: Mapping[str, Any]) -> bool:
-    messages = state.get("messages") or []
-    return any(content_has_non_text(_message_content(message)) for message in messages)
+    """True if `question` or `messages` includes non-string or non-text content."""
+    if "question" in state and question_is_non_text(state.get("question")):
+        return True
+    messages = state.get("messages")
+    if messages is None:
+        return False
+    if isinstance(messages, str):
+        return False
+    if not isinstance(messages, (list, tuple)):
+        return True
+    return any(_message_has_non_text(message) for message in messages)
 
 
 def mask_message_content(content: Any) -> tuple[Any, list[str]]:
@@ -214,10 +267,14 @@ def mask_message_content(content: Any) -> tuple[Any, list[str]]:
         if isinstance(nested, (str, list, tuple, Mapping)):
             masked_block["content"], nested_kinds = mask_message_content(nested)
             kinds.extend(nested_kinds)
-        if not isinstance(text, str) and not isinstance(nested, (str, list, tuple, Mapping)):
+        if not isinstance(text, str) and not isinstance(
+            nested, (str, list, tuple, Mapping)
+        ):
             return dict(_NON_TEXT_PLACEHOLDER), ["non_text"]
         return masked_block, kinds
-    return dict(_NON_TEXT_PLACEHOLDER) if content is not None else content, (["non_text"] if content is not None else [])
+    return dict(_NON_TEXT_PLACEHOLDER) if content is not None else content, (
+        ["non_text"] if content is not None else []
+    )
 
 
 def mask_entry_state(state: Mapping[str, Any]) -> dict[str, Any]:
@@ -228,11 +285,14 @@ def mask_entry_state(state: Mapping[str, Any]) -> dict[str, Any]:
     """
     updates: dict[str, Any] = {}
     kinds: list[str] = []
-    question = state.get("question")
-    if isinstance(question, str):
-        masked_question, question_kinds = mask_text(question)
-        updates["question"] = masked_question
-        kinds.extend(question_kinds)
+    if "question" in state:
+        question = state.get("question")
+        if question_is_non_text(question):
+            raise NonTextInputRejected(NON_TEXT_INPUT_REJECTED)
+        if isinstance(question, str):
+            masked_question, question_kinds = mask_text(question)
+            updates["question"] = masked_question
+            kinds.extend(question_kinds)
     messages = state.get("messages")
     if messages:
         masked_messages = []
@@ -275,4 +335,7 @@ def pii_middleware(**kwargs) -> list:
     `apply_to_tool_results=True`."""
     from langchain.agents.middleware import PIIMiddleware
 
-    return [PIIMiddleware(kind, detector=fn, strategy="redact", **kwargs) for kind, fn in DETECTORS.items()]
+    return [
+        PIIMiddleware(kind, detector=fn, strategy="redact", **kwargs)
+        for kind, fn in DETECTORS.items()
+    ]

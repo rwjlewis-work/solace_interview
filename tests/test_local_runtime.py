@@ -1,4 +1,5 @@
 """Local Ollama pin ignores leftover hosted .env specs without writing .env."""
+
 from __future__ import annotations
 
 import os
@@ -10,15 +11,26 @@ from utils.corpus import load_documents
 from utils.models import allow_remote_ollama, ollama_base_url
 from chart_qa_graph import mask_phi
 from utils.phi import NonTextInputRejected, mask_entry_state
-from utils.retrieval import IMPROVED_V2, _chroma_build_lock, _corpus_fingerprint, structure_chunks
+from utils.retrieval import (
+    IMPROVED_V2,
+    _chroma_build_lock,
+    _corpus_fingerprint,
+    structure_chunks,
+)
 from utils.setup import ensure_local_runtime
 
 
 class LocalRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self._saved = {k: os.environ.get(k) for k in (
-            "LABS_MODEL", "LABS_EMBEDDINGS", "LABS_JUDGE_MODEL", "LANGSMITH_TRACING",
-        )}
+        self._saved = {
+            k: os.environ.get(k)
+            for k in (
+                "LABS_MODEL",
+                "LABS_EMBEDDINGS",
+                "LABS_JUDGE_MODEL",
+                "LANGSMITH_TRACING",
+            )
+        }
 
     def tearDown(self):
         for key, value in self._saved.items():
@@ -70,53 +82,106 @@ class OllamaUrlTests(unittest.TestCase):
 
 class NonTextMaskingTests(unittest.TestCase):
     def test_image_blocks_are_replaced_with_placeholder(self):
-        out = mask_entry_state({
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "current anticoagulant for NH-1042"},
-                    {"type": "image_url", "image_url": {"url": "https://example.invalid/chart.png"}},
+        out = mask_entry_state(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "current anticoagulant for NH-1042",
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": "https://example.invalid/chart.png"
+                                },
+                            },
+                        ],
+                    }
                 ],
-            }],
-        })
+            }
+        )
         content = out["messages"][0]["content"]
         self.assertEqual({"type": "text", "text": "[NON-TEXT]"}, content[1])
         self.assertNotIn("example.invalid", str(content))
 
     def test_graph_mask_rejects_image_inputs(self):
         with self.assertRaises(NonTextInputRejected):
-            mask_phi({
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": "https://example.invalid/chart.png"}},
+            mask_phi(
+                {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": "https://example.invalid/chart.png"
+                                    },
+                                },
+                            ],
+                        }
                     ],
-                }],
-            })
+                }
+            )
+
+    def test_graph_mask_rejects_image_content_in_question(self):
+        with self.assertRaises(NonTextInputRejected):
+            mask_phi(
+                {
+                    "question": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "https://example.invalid/chart.png"},
+                        },
+                    ],
+                    "patient_id": "NH-1042",
+                }
+            )
 
 
 class CitationSectionTests(unittest.TestCase):
     def test_quote_in_cited_section_is_accepted(self):
         result = citation_validity(
             {"patient_id": "NH-1042", "question": "current anticoagulant?"},
-            {"answer": {"citations": [{
-                "doc_id": "NH-1042-01-medication-list",
-                "section": "reconciliation-summary",
-                "quote": "weekly pill organizer",
-            }]}},
-            {"category": "fact_lookup", "reference_doc_ids": ["NH-1042-01-medication-list"]},
+            {
+                "answer": {
+                    "citations": [
+                        {
+                            "doc_id": "NH-1042-01-medication-list",
+                            "section": "reconciliation-summary",
+                            "quote": "weekly pill organizer",
+                        }
+                    ]
+                }
+            },
+            {
+                "category": "fact_lookup",
+                "reference_doc_ids": ["NH-1042-01-medication-list"],
+            },
         )
         self.assertTrue(result["score"], result["comment"])
 
     def test_quote_from_another_section_is_rejected(self):
         result = citation_validity(
             {"patient_id": "NH-1042", "question": "current anticoagulant?"},
-            {"answer": {"citations": [{
-                "doc_id": "NH-1042-01-medication-list",
-                "section": "active-medications",
-                "quote": "weekly pill organizer",
-            }]}},
-            {"category": "fact_lookup", "reference_doc_ids": ["NH-1042-01-medication-list"]},
+            {
+                "answer": {
+                    "citations": [
+                        {
+                            "doc_id": "NH-1042-01-medication-list",
+                            "section": "active-medications",
+                            "quote": "weekly pill organizer",
+                        }
+                    ]
+                }
+            },
+            {
+                "category": "fact_lookup",
+                "reference_doc_ids": ["NH-1042-01-medication-list"],
+            },
         )
         self.assertFalse(result["score"])
         self.assertIn("quote not found in section", result["comment"])
@@ -124,17 +189,28 @@ class CitationSectionTests(unittest.TestCase):
 
 class RetrievalHardeningTests(unittest.TestCase):
     def test_overlap_does_not_push_non_table_chunks_past_chunk_size(self):
-        chunks = structure_chunks(load_documents(), IMPROVED_V2.chunk_size, IMPROVED_V2.chunk_overlap)
+        chunks = structure_chunks(
+            load_documents(), IMPROVED_V2.chunk_size, IMPROVED_V2.chunk_overlap
+        )
         self.assertTrue(chunks)
         for chunk in chunks:
-            body = chunk.page_content.split("\n", 1)[1] if "\n" in chunk.page_content else chunk.page_content
+            body = (
+                chunk.page_content.split("\n", 1)[1]
+                if "\n" in chunk.page_content
+                else chunk.page_content
+            )
             if body.lstrip().startswith("|"):
                 continue
-            self.assertLessEqual(len(body), IMPROVED_V2.chunk_size, chunk.metadata.get("doc_id"))
+            self.assertLessEqual(
+                len(body), IMPROVED_V2.chunk_size, chunk.metadata.get("doc_id")
+            )
 
     def test_unchanged_files_reuse_cached_fingerprint_without_rereading(self):
         first = _corpus_fingerprint()
-        with patch("pathlib.Path.read_bytes", side_effect=AssertionError("corpus should not be re-read")):
+        with patch(
+            "pathlib.Path.read_bytes",
+            side_effect=AssertionError("corpus should not be re-read"),
+        ):
             second = _corpus_fingerprint()
         self.assertEqual(first, second)
 

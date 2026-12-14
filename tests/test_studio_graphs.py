@@ -49,7 +49,12 @@ class SmokeChatModel(BaseChatModel):
             def invoke(self, msgs):
                 if schema is Intent or getattr(schema, "__name__", "") == "Intent":
                     return Intent(intent="clinical_decision", reason="studio-smoke")
-                return ChartAnswer(disposition="answered", answer="ok", citations=[], safety_event=False)
+                return ChartAnswer(
+                    disposition="answered",
+                    answer="ok",
+                    citations=[],
+                    safety_event=False,
+                )
 
         return _Router()
 
@@ -63,7 +68,10 @@ def _live_studio_available() -> bool:
     except ImportError:
         return False
     try:
-        url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/") + "/api/tags"
+        url = (
+            os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+            + "/api/tags"
+        )
         urllib.request.urlopen(url, timeout=2).read(64)
         return True
     except Exception:
@@ -73,10 +81,14 @@ def _live_studio_available() -> bool:
 class StudioGraphSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.graphs = compile_studio_graphs(model=SmokeChatModel(), checkpointer=InMemorySaver())
+        cls.graphs = compile_studio_graphs(
+            model=SmokeChatModel(), checkpointer=InMemorySaver()
+        )
 
     def test_langgraph_json_exports_match_compiled_graphs(self):
-        cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))["graphs"]
+        cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))[
+            "graphs"
+        ]
         self.assertEqual(set(cfg), set(STUDIO_GRAPH_EXPORTS))
         self.assertEqual(set(self.graphs), set(STUDIO_GRAPH_EXPORTS.values()))
         for studio_name, attr in STUDIO_GRAPH_EXPORTS.items():
@@ -87,7 +99,11 @@ class StudioGraphSmokeTests(unittest.TestCase):
         for attr, graph in self.graphs.items():
             nodes = set(graph.get_graph().nodes)
             self.assertIn("mask_phi", nodes, attr)
-            starts = {e.target for e in graph.get_graph().edges if e.source in {"__start__", "start"}}
+            starts = {
+                e.target
+                for e in graph.get_graph().edges
+                if e.source in {"__start__", "start"}
+            }
             self.assertEqual({"mask_phi"}, starts, attr)
 
     def test_agent_and_deep_use_entry_wrapper(self):
@@ -106,7 +122,14 @@ class StudioGraphSmokeTests(unittest.TestCase):
 
     def test_agent_graph_invokes_through_mask_phi(self):
         out = self.graphs["agent_graph"].invoke(
-            {"messages": [{"role": "user", "content": "Pt Walter Ingersoll: current anticoagulant?"}]},
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Pt Walter Ingersoll: current anticoagulant?",
+                    }
+                ]
+            },
             context={"patient_id": "NH-1042"},
         )
         self.assertTrue(out.get("messages"))
@@ -116,7 +139,9 @@ class StudioGraphSmokeTests(unittest.TestCase):
         self.assertIn("[NAME]", content)
 
 
-@unittest.skipUnless(_live_studio_available(), "needs local Ollama, langchain-ollama, and deepagents")
+@unittest.skipUnless(
+    _live_studio_available(), "needs local Ollama, langchain-ollama, and deepagents"
+)
 class LiveStudioGraphTests(unittest.TestCase):
     def tearDown(self):
         import chart_qa_graph as g

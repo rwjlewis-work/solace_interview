@@ -30,11 +30,15 @@ def model_id() -> str:
 
 
 def embeddings_id() -> str:
-    return _local_spec(os.getenv("LABS_EMBEDDINGS", DEFAULT_EMBEDDINGS), "LABS_EMBEDDINGS")
+    return _local_spec(
+        os.getenv("LABS_EMBEDDINGS", DEFAULT_EMBEDDINGS), "LABS_EMBEDDINGS"
+    )
 
 
 def judge_model_id() -> str:
-    return _local_spec(os.getenv("LABS_JUDGE_MODEL", DEFAULT_JUDGE_MODEL), "LABS_JUDGE_MODEL")
+    return _local_spec(
+        os.getenv("LABS_JUDGE_MODEL", DEFAULT_JUDGE_MODEL), "LABS_JUDGE_MODEL"
+    )
 
 
 def allow_remote_ollama() -> bool:

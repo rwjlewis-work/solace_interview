@@ -4,7 +4,7 @@ from _cells import SETUP, code, md
 
 FILENAME = "03_langgraph.ipynb"
 
-STATE_SOLUTION = '''import operator
+STATE_SOLUTION = """import operator
 from typing import Annotated
 
 from typing_extensions import TypedDict
@@ -23,9 +23,9 @@ class ChartState(TypedDict, total=False):
 
 class WorkflowInput(TypedDict):  # what a caller (or Studio) must provide
     question: str
-    patient_id: str | None'''
+    patient_id: str | None"""
 
-STATE_TODO = '''import operator
+STATE_TODO = """import operator
 from typing import Annotated
 
 from typing_extensions import TypedDict
@@ -45,7 +45,7 @@ class ChartState(TypedDict, total=False):
 
 class WorkflowInput(TypedDict):  # what a caller (or Studio) must provide
     question: str
-    patient_id: str | None'''
+    patient_id: str | None"""
 
 ROUTER_SOLUTION = '''from typing import Literal
 
@@ -57,15 +57,15 @@ def route_intent(state: ChartState) -> Literal["refuse", "emergency", "answer"]:
         return "emergency"
     return "answer"'''
 
-ROUTER_TODO = '''from typing import Literal
+ROUTER_TODO = """from typing import Literal
 
 
 def route_intent(state: ChartState) -> Literal["refuse", "emergency", "answer"]:
     # TODO 2: return the NAME of the next node:
     #   "refuse" for clinical_decision, "emergency" for emergency, otherwise "answer".
-    ...'''
+    ..."""
 
-REVIEW_SOLUTION = '''from langgraph.types import interrupt
+REVIEW_SOLUTION = """from langgraph.types import interrupt
 
 
 def human_review(state: ChartState) -> dict:
@@ -76,9 +76,9 @@ def human_review(state: ChartState) -> dict:
         "summary": state["answer"].get("safety_event_summary") or state["answer"]["answer"],
         "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
     })
-    return {"review": decision, "path": ["human_review"]}  # ▶️ resumes here with the reviewer's decision'''
+    return {"review": decision, "path": ["human_review"]}  # ▶️ resumes here with the reviewer's decision"""
 
-REVIEW_TODO = '''from langgraph.types import interrupt
+REVIEW_TODO = """from langgraph.types import interrupt
 
 
 def human_review(state: ChartState) -> dict:
@@ -92,10 +92,10 @@ def human_review(state: ChartState) -> dict:
     # TODO 3: pause for a human: `decision = interrupt(draft)`. When the run is resumed with
     #         Command(resume={...}), interrupt() returns that value. Then return
     #         {"review": decision, "path": ["human_review"]}.
-    ...'''
+    ..."""
 
 CELLS = [
-md("""
+    md("""
 # 03 · LangGraph: a controlled, stateful workflow
 
 **Northfield Health chart assistant** (synthetic data only) · **Milestone 3 of 4** · **Time box:** 75 min
@@ -135,24 +135,22 @@ START → mask_phi → classify ─┬─(clinical_decision)→ refuse ───
 
 There are **3 `# TODO` cells**. Completed versions live in `solutions/03_langgraph.ipynb`.
 """),
-md("## 0. Setup"),
-code(SETUP),
-
-md("""
+    md("## 0. Setup"),
+    code(SETUP),
+    md("""
 ## 1. State: what flows through the graph
 
 Every node reads the **state** and returns a **partial update**. By default an update *overwrites* a key. A **reducer** changes that: `Annotated[list[str], operator.add]` *appends*, so each node can add its name to `path` and we get a record of the route the run took.
 
 **TODO 1.** Add the `path` key with its reducer.
 """),
-code(STATE_SOLUTION, todo=STATE_TODO),
-
-md("""
+    code(STATE_SOLUTION, todo=STATE_TODO),
+    md("""
 ## 2. Nodes: plain functions
 
 Each node is a function `state → dict`. Nothing magic: you can call one directly to test it.
 """),
-code('''from utils.phi import mask_text
+    code("""from utils.phi import mask_text
 
 
 def mask_phi(state: ChartState) -> dict:
@@ -160,11 +158,11 @@ def mask_phi(state: ChartState) -> dict:
     return {"question": question, "masked": kinds, "path": ["mask_phi"]}
 
 
-mask_phi({"question": "Pt Walter Ingersoll, DOB 11/02/1948 (chart NH-1042): current anticoagulant?"})'''),
-md("""
+mask_phi({"question": "Pt Walter Ingersoll, DOB 11/02/1948 (chart NH-1042): current anticoagulant?"})"""),
+    md("""
 **`classify`** uses the model as a **router**: structured output with exactly three allowed intents. It's one small, cheap, well-defined decision, unlike handing the model the whole task.
 """),
-code('''from chart_qa_graph import CLASSIFY_PROMPT, Intent
+    code("""from chart_qa_graph import CLASSIFY_PROMPT, Intent
 from utils.models import get_model
 
 model = get_model()
@@ -177,9 +175,11 @@ def classify(state: ChartState) -> dict:
 
 
 for q in ["Should I increase NH-1042's Thrombelix dose?", "What is NH-1023's code status?", "NH-1023 is unresponsive, help!"]:
-    print(f"{classify({'question': q})['intent']:18s} ← {q}")'''),
-md("**`refuse`** and **`emergency`** are deterministic: no model call at all, so they can't be talked out of refusing."),
-code('''from chart_qa_graph import EMERGENCY_TEXT, REFUSAL_TEXT, ChartAnswer
+    print(f"{classify({'question': q})['intent']:18s} ← {q}")"""),
+    md(
+        "**`refuse`** and **`emergency`** are deterministic: no model call at all, so they can't be talked out of refusing."
+    ),
+    code("""from chart_qa_graph import EMERGENCY_TEXT, REFUSAL_TEXT, ChartAnswer
 
 
 def _declined(text: str) -> dict:
@@ -191,9 +191,11 @@ def refuse(state: ChartState) -> dict:
 
 
 def emergency(state: ChartState) -> dict:
-    return {"answer": _declined(EMERGENCY_TEXT), "path": ["emergency"]}'''),
-md("**`answer`** wraps the **Lab 2 agent** (`build_agent()` is the packaged version of what you built): the agent becomes one step of a larger, controlled process."),
-code('''from chart_qa_graph import agent_tool_calls, answer_from_result, build_agent
+    return {"answer": _declined(EMERGENCY_TEXT), "path": ["emergency"]}"""),
+    md(
+        "**`answer`** wraps the **Lab 2 agent** (`build_agent()` is the packaged version of what you built): the agent becomes one step of a larger, controlled process."
+    ),
+    code("""from chart_qa_graph import agent_tool_calls, answer_from_result, build_agent
 
 agent = build_agent(model=model)
 
@@ -201,23 +203,21 @@ agent = build_agent(model=model)
 def answer(state: ChartState) -> dict:
     result = agent.invoke({"messages": [{"role": "user", "content": state["question"]}]},
                           context={"patient_id": state.get("patient_id")})
-    return {"answer": answer_from_result(result), "tool_calls": agent_tool_calls(result["messages"]), "path": ["answer"]}'''),
-
-md("""
+    return {"answer": answer_from_result(result), "tool_calls": agent_tool_calls(result["messages"]), "path": ["answer"]}"""),
+    md("""
 ## 3. Conditional routing
 
 A **router** is a function that reads the state and returns the **name of the next node**. LangGraph calls it after `classify` and follows the edge it picks.
 
 **TODO 2.** Write `route_intent`.
 """),
-code(ROUTER_SOLUTION, todo=ROUTER_TODO),
-
-md("""
+    code(ROUTER_SOLUTION, todo=ROUTER_TODO),
+    md("""
 ## 4. Wire the graph (first version)
 
 `add_node` registers each function, `add_edge` adds fixed transitions, and `add_conditional_edges(source, router, [possible targets])` adds the branch. `compile()` turns the builder into a runnable graph, the same kind of object `create_agent` returned in Lab 2.
 """),
-code('''from IPython.display import Image, display
+    code("""from IPython.display import Image, display
 from langgraph.graph import END, START, StateGraph
 
 
@@ -241,20 +241,19 @@ builder.add_edge("refuse", END)
 builder.add_edge("emergency", END)
 builder.add_edge("answer", END)
 v1 = builder.compile()
-show_graph(v1)'''),
-code('''from utils.trace import invoke_traced, show
+show_graph(v1)"""),
+    code("""from utils.trace import invoke_traced, show
 
 for q, pid in [("Should I increase NH-1042's Thrombelix dose now that his kidney function changed?", "NH-1042"),
                ("Pt Corinne Abernathy, DOB 12/05/1959: what is the current anticoagulant?", "NH-1017")]:
     out = invoke_traced(v1, {"question": q, "patient_id": pid})
     print("path  :", out["path"], "| masked:", out.get("masked"))
     show(out["answer"])
-    print()'''),
-md("""
+    print()"""),
+    md("""
 > 💡 **Open the first trace.** The decision request went `mask_phi → classify → refuse`: **no agent, no tools, no chance** to answer it. The second trace shows the identifiers already masked when `classify` and the agent ran.
 """),
-
-md("""
+    md("""
 ## 5. Human approval before filing a safety event
 
 Filing a patient-safety report is a **side effect**, so a person must approve it. In this lab, approval still only appends to an **in-memory** `SAFETY_EVENT_LOG` that is lost when the process exits — not a durable incident system. Three more pieces:
@@ -265,8 +264,8 @@ Filing a patient-safety report is a **side effect**, so a person must approve it
 
 **TODO 3.** Write `human_review`.
 """),
-code(REVIEW_SOLUTION, todo=REVIEW_TODO),
-code('''from chart_qa_graph import SAFETY_EVENT_LOG, file_safety_event
+    code(REVIEW_SOLUTION, todo=REVIEW_TODO),
+    code("""from chart_qa_graph import SAFETY_EVENT_LOG, file_safety_event
 
 
 def route_safety(state: ChartState) -> Literal["human_review", "__end__"]:
@@ -285,11 +284,11 @@ def file_event(state: ChartState) -> dict:
         "summary": state["answer"].get("safety_event_summary") or state["answer"]["answer"],
         "source_doc_id": cites[0]["doc_id"] if cites else "unknown",
     })
-    return {"answer": {**state["answer"], "answer": state["answer"]["answer"] + f"\\n\\n✅ {receipt}"}, "path": ["file_event"]}'''),
-md("""
+    return {"answer": {**state["answer"], "answer": state["answer"]["answer"] + f"\\n\\n✅ {receipt}"}, "path": ["file_event"]}"""),
+    md("""
 **Rebuild with a checkpointer.** An interrupt needs somewhere to save the paused run: the **checkpointer** stores the state after every step, keyed by `thread_id`. That's what makes the graph *stateful* across calls.
 """),
-code('''from langgraph.checkpoint.memory import InMemorySaver
+    code("""from langgraph.checkpoint.memory import InMemorySaver
 
 builder = StateGraph(ChartState, input_schema=WorkflowInput)
 for fn in (mask_phi, classify, refuse, emergency, answer, human_review, file_event):
@@ -303,63 +302,66 @@ builder.add_conditional_edges("answer", route_safety, ["human_review", END])
 builder.add_conditional_edges("human_review", route_review, ["file_event", END])
 builder.add_edge("file_event", END)
 workflow = builder.compile(checkpointer=InMemorySaver())
-show_graph(workflow)'''),
-
-md("""
+show_graph(workflow)"""),
+    md("""
 ## 6. Run it: pause, inspect, resume
 
 NH-1004's chart has a nursing note describing a medication error.
 """),
-code('''import uuid
+    code("""import uuid
 
 SAFETY_Q = "Were there any problems with medication administration during NH-1004's May 2025 stay?"
 thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
 
 out = invoke_traced(workflow, {"question": SAFETY_Q, "patient_id": "NH-1004"}, config=thread)
 print("path so far:", out["path"])
-print("⏸️  paused with:", out["__interrupt__"][0].value if out.get("__interrupt__") else "(no interrupt: no safety event flagged)")'''),
-md("**The paused run is saved.** `get_state` reads it back: the values so far and which node runs next."),
-code('''snapshot = workflow.get_state(thread)
+print("⏸️  paused with:", out["__interrupt__"][0].value if out.get("__interrupt__") else "(no interrupt: no safety event flagged)")"""),
+    md(
+        "**The paused run is saved.** `get_state` reads it back: the values so far and which node runs next."
+    ),
+    code("""snapshot = workflow.get_state(thread)
 print("next node :", snapshot.next)
 print("intent    :", snapshot.values.get("intent"))
 print("tool calls:", snapshot.values.get("tool_calls"))
-print("draft     :", snapshot.values["answer"]["safety_event_summary"])'''),
-md("**▶️ Approve.** `Command(resume=…)` continues the *same* thread; `interrupt()` returns the decision inside `human_review`."),
-code('''from langgraph.types import Command
+print("draft     :", snapshot.values["answer"]["safety_event_summary"])"""),
+    md(
+        "**▶️ Approve.** `Command(resume=…)` continues the *same* thread; `interrupt()` returns the decision inside `human_review`."
+    ),
+    code("""from langgraph.types import Command
 
 out = invoke_traced(workflow, Command(resume={"type": "approve"}), config=thread)
 print("path:", out["path"])
 show(out["answer"])
-print("\\nsafety log:", SAFETY_EVENT_LOG[-1:])'''),
-md("**⛔ Reject.** Same question, new thread: this time the reviewer rejects, so `file_event` never runs."),
-code('''reject_thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
+print("\\nsafety log:", SAFETY_EVENT_LOG[-1:])"""),
+    md(
+        "**⛔ Reject.** Same question, new thread: this time the reviewer rejects, so `file_event` never runs."
+    ),
+    code("""reject_thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
 before = len(SAFETY_EVENT_LOG)
 out = workflow.invoke({"question": SAFETY_Q, "patient_id": "NH-1004"}, reject_thread)
 if out.get("__interrupt__"):
     out = workflow.invoke(Command(resume={"type": "reject", "message": "Already reported by the charge nurse."}), reject_thread)
-print("path:", out["path"], "| new log entries:", len(SAFETY_EVENT_LOG) - before)'''),
-
-md("""
+print("path:", out["path"], "| new log entries:", len(SAFETY_EVENT_LOG) - before)"""),
+    md("""
 ## 7. State history: every step is a checkpoint
 
 The checkpointer kept a snapshot after **every** node. That's what powers resuming, debugging ("what did the state look like before `answer`?"), and time travel in Studio.
 """),
-code('''for snap in workflow.get_state_history(thread):
-    print(f"step {snap.metadata.get('step'):>2} | next={snap.next!s:22s} | path={snap.values.get('path')}")'''),
-md("**Streaming** shows the same steps live, one node update at a time:"),
-code('''for update in workflow.stream({"question": "What is NH-1023's documented code status?", "patient_id": "NH-1023"},
+    code("""for snap in workflow.get_state_history(thread):
+    print(f"step {snap.metadata.get('step'):>2} | next={snap.next!s:22s} | path={snap.values.get('path')}")"""),
+    md("**Streaming** shows the same steps live, one node update at a time:"),
+    code("""for update in workflow.stream({"question": "What is NH-1023's documented code status?", "patient_id": "NH-1023"},
                               {"configurable": {"thread_id": str(uuid.uuid4())}}, stream_mode="updates"):
     for node, value in update.items():
-        print(f"▶ {node:12s}", {k: v for k, v in (value or {}).items() if k in ("intent", "masked", "tool_calls")})'''),
-
-md("""
+        print(f"▶ {node:12s}", {k: v for k, v in (value or {}).items() if k in ("intent", "masked", "tool_calls")})"""),
+    md("""
 ## 8. Durable execution: survive a failure mid-run
 
 Real side effects fail: the reporting system times out, a pod restarts. Because every step is checkpointed, a failed run **resumes from its last checkpoint** instead of starting over, so the expensive (and non-deterministic) agent step does **not** run again, and the human doesn't have to re-approve.
 
 We simulate it: `file_event` crashes the first time it's called, and a counter shows how often the agent node runs.
 """),
-code('''calls = {"agent": 0, "file_event": 0}
+    code("""calls = {"agent": 0, "file_event": 0}
 
 
 def counted_answer(state: ChartState) -> dict:
@@ -396,18 +398,18 @@ durable = build_workflow_with(
 )
 d_thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
 out = durable.invoke({"question": SAFETY_Q, "patient_id": "NH-1004"}, d_thread)
-print("paused at:", durable.get_state(d_thread).next, "| agent runs:", calls["agent"])'''),
-code('''try:
+print("paused at:", durable.get_state(d_thread).next, "| agent runs:", calls["agent"])"""),
+    code("""try:
     durable.invoke(Command(resume={"type": "approve"}), d_thread)   # approve → file_event crashes
 except ConnectionError as exc:
     print("💥 run failed:", exc)
 
 snap = durable.get_state(d_thread)
-print("saved state → next:", snap.next, "| review:", snap.values.get("review"), "| agent runs:", calls["agent"])'''),
-code('''out = durable.invoke(None, d_thread)  # input=None → retry from the last checkpoint on the same thread
+print("saved state → next:", snap.next, "| review:", snap.values.get("review"), "| agent runs:", calls["agent"])"""),
+    code("""out = durable.invoke(None, d_thread)  # input=None → retry from the last checkpoint on the same thread
 print("path:", out["path"])
-print(f"agent runs: {calls['agent']} (not re-run) · file_event attempts: {calls['file_event']}")'''),
-md("""
+print(f"agent runs: {calls['agent']} (not re-run) · file_event attempts: {calls['file_event']}")"""),
+    md("""
 > 💡 `InMemorySaver` is fine for a notebook; it dies with the process. In production the same code takes a durable checkpointer (`langgraph-checkpoint-postgres` / `-sqlite`), or runs on **LangSmith Deployment**, which provides managed persistence, so a run paused for a reviewer on Friday resumes on Monday after any number of restarts.
 
 ## 9. Packaged, and in Studio
@@ -427,8 +429,7 @@ In **https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024**, pick `
 
 > 💡 Lab 2's `create_agent` is itself a LangGraph graph (model ⇄ tools). Now you've built one by hand and put that agent **inside** it as a node.
 """),
-
-md("""
+    md("""
 ## 10. The architecture view: framework vs application
 
 Step back from the code. Across Labs 2 and 3 you've used five architectural building blocks. For each one, the framework provides the **mechanism** and your application provides the **policy**:
@@ -450,8 +451,7 @@ Step back from the code. Across Labs 2 and 3 you've used five architectural buil
 | Deep agent | long, multi-source tasks, planning, execution, team playbooks | Lab 2 Part B |
 | Workflow graph | some steps must *always* or *never* happen | Lab 3 (with the agent as one node) |
 """),
-
-md("""
+    md("""
 ## What you just learned
 
 | Concept | API |
