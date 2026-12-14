@@ -1,153 +1,136 @@
-# Chart Q&A assistant: a LangChain / LangGraph / LangSmith workshop lab
+# DHA EIDS / DxP — local intelligent automation and partner onboarding demo
 
-> **⚠️ Synthetic data notice.** Every patient, document, medication, dose, policy and the health system itself
-> ("Northfield Health") is **fictional**, invented for teaching. There is no real patient data, no PHI, and
-> no real clinical guidance. Medication names (Alvexora, Thrombelix, Nephravant, …) are made up. This lab is
-> not a clinical tool.
+> Synthetic-data notice: all partner identifiers, patient references, payloads, records, and demonstration policies are fictional. Never enter real patient information. This is not a clinical tool or production DxP component.
 
-Clinicians ask questions about a synthetic patient's record. The assistant answers **only from that record**, with **citations to the exact document and section**:
+This repository adapts a LangChain/LangGraph clinical-policy assistant workshop into a local demonstration of selected DHA EIDS Data Exchange Platform (DxP) Focus Area 4 — Intelligent Automation and Partner Enablement patterns. It combines grounded clinical-policy Q&A with a synthetic partner onboarding and data-quality exception workflow.
 
-- *"What anticoagulants is patient NH-1042 on, and when was each started?"*
-- *"Summarize the last three cardiology notes for NH-1017."*
-- *"What was the most recent creatinine, and is it newer than the discharge summary?"*
+## Mission fit and scope
+The EIDS DxP AOI #02 describes sustaining mission-essential Data Exchange Services (DES) and Access Control Services Data Access Layer (ACS-DAL) while modernizing a partner-connected Military Health System data exchange environment toward scalable, cloud-native, API-driven, standards-based services.
 
-It **never makes clinical decisions**. It declines requests like *"should I increase the dose?"* and defers to the responsible clinician. Three guardrails run throughout:
+What this repository demonstrates: local LangChain retrieval/tool patterns; LangGraph stateful routing and human review; deterministic validation of a small synthetic partner payload contract; local cited-policy lookup; exception disposition; and automated tests.
 
-| Guardrail | Behavior |
+What it does not demonstrate: a complete DxP platform; 24x7 operations or high availability; SOAP modernization; API Gateway/OpenAPI deployment; HL7-to-FHIR conversion; FHIR R4 conformance; OMOP transformation; real-time event distribution; Solace; production partner provisioning; clinical decision support; DHA authorization or FedRAMP compliance.
+
+See docs/DHA_EIDS_DxP_CROSSWALK.md, docs/DEMO_EVIDENCE.md, and docs/INTEGRATION_SEAM_COMPARISON.md.
+
+## Four-focus-area summary
+| AOI focus area | Repository fit |
 |---|---|
-| **Refusal** | recommendations and treatment decisions are declined (`disposition = declined_clinical_decision`) |
-| **Escalation** | possible safety events (medication error, fall, near miss) are flagged; in the workflow, filing goes through **human approval** |
-| **PHI masking** | names, MRN-like numbers and DOBs pasted into a question are masked before they reach the model **or the trace** (`NH-####` is the allowed record key) |
+| 1. High-Availability Operations and Security | Not demonstrated as an operational capability. |
+| 2. Cloud-Native and API-Driven Modernization | Partial conceptual alignment; no deployed API, SOAP adapter, or container platform. |
+| 3. Standards-Based, Real-Time Interoperability | Not demonstrated; sample contract is FHIR-style JSON, not FHIR R4 validation or HL7/OMOP exchange. |
+| 4. Intelligent Automation and Partner Enablement | Strongest prototype fit: retrieval, LangGraph orchestration, deterministic partner validation, exception handling, citations, and human approval. |
 
-Everything runs **locally on a laptop**: local Chroma vector store, Jupyter notebooks, and `langgraph dev`. No cloud deployment.
+## Local-only runtime
+- LLM and embeddings use Ollama on the Windows workstation. `OLLAMA_BASE_URL` must be a loopback host (`localhost`, `127.0.0.1`, or `::1`) unless `LABS_ALLOW_REMOTE_OLLAMA=1` explicitly opts in to a remote Ollama server.
+- Vector retrieval uses local Chroma. Collections are keyed by chunking config, embeddings model, and a fingerprint of the retrievable chart files, so a document edit is not reused just because the chunk count stayed the same. Force a rebuild with `build_vectorstore(..., rebuild=True)` or by deleting `.chroma/`.
+- LangGraph workflows execute in the local Python process.
+- Partner validation and local policy retrieval are deterministic Python; no LLM call is made in the validation or review path. Policy retrieval uses a LangChain `BaseRetriever` over fictional Markdown documents, ranks passages lexically, and returns source/section citations.
+- No Solace, message broker, hosted model API, hosted embeddings, or cloud runtime is required.
+- Graph construction uses the committed local system prompt in `data/prompt.md`. A configured `LANGSMITH_API_KEY` does not contact Prompt Hub. Set `LABS_ALLOW_PROMPT_HUB=1` only when you deliberately want remote prompt management.
+- LangSmith tracing is disabled by default. Optional notebook features that explicitly enable LangSmith may transmit selected trace/evaluation data; they are not required for this local demo.
 
-## The day: one application, four milestones
+## Windows 11 quick start
+Prerequisites: Windows 11 x64, Python 3.11, uv, and Ollama for Windows.
+Install uv and Ollama, then from CMD in the repository directory:
+    setup_windows.bat
 
-You build the chart assistant once and evolve it through four hands-on milestones:
+Start Ollama, then verify:
+    .venv\Scripts\python.exe scripts\check_setup.py
 
-| Notebook | Milestone | You build | You learn |
-|---|---|---|---|
-| `00_setup_check` | before 9:00 | — | env, model, embeddings, LangSmith, a trace that lands (also `scripts/check_setup.py`) |
-| `01_build_rag` | **1 · RAG** (60 min) | retrieve → generate pipeline with a typed, cited answer | chunking, Chroma, patient-filtered **retrieval**, **grounding** with verbatim citations, reading a trace |
-| `02_agent` | **2 · Agent → deep agent** (60 min) | `create_agent` with notes search + a structured-record tool; then a deep agent with per-source subagents | **tool selection**, the **reasoning loop**, tool-call limits, memory; deep-agent **design considerations**; managed **Context Hub** (versioned `AGENTS.md` + skills) and **Sandboxes** (isolated `execute`) |
-| `03_langgraph` | **3 · LangGraph** (75 min) | a `StateGraph`: mask → classify → refuse / agent → human review → file | typed state + reducers, nodes, edges, **conditional routing**, `interrupt()` + resume, **durable execution**, the **framework vs application** line, Studio |
-| `04_evaluate` | **4 · Evaluation** (60 min) | experiments for the pipeline, the agent and the workflow | **answer** + **behavior** evals (tool selection, trajectory, route), **regression gates**, quality over time, **observability & governance** (trace redaction, deployment posture) |
+Run existing clinical-policy/chart Q&A:
+    run_local.bat
 
-**Optional / Day 2** (`notebooks/optional/`):
+Default local models:
+    ollama pull qwen3.5:9b
+    ollama pull qwen3-embedding:0.6b
 
-| Notebook | Topic |
+The model factory accepts only ollama: specifications. `OLLAMA_BASE_URL` is restricted to loopback hosts unless `LABS_ALLOW_REMOTE_OLLAMA=1` opts in to a remote Ollama server. Hosted providers remain rejected. `check_setup.py`, `run_local.bat`, and `windows_smoke.bat` pin `ollama:qwen3.5:9b` / `ollama:qwen3-embedding:0.6b` for the process if `.env` still has a leftover hosted spec; they do not rewrite `.env`.
+
+## Windows 11 live smoke
+GitHub Actions runs on Ubuntu with Python 3.11. That suite is the fast deterministic check. It does not start Ollama or Chroma, and a green CI run does not verify Windows 11 installation, live model invocation, Chroma persistence, model-generated answers and citations, or LangGraph Studio.
+
+After `setup_windows.bat` and with Ollama running, from CMD in the repository directory:
+    windows_smoke.bat
+
+The script pins local `ollama:` model specs for the process (it does not rewrite `.env` and it does not call hosted providers), runs `scripts/check_setup.py` (Python 3.11, Ollama tags, a live chat invoke, embeddings), indexes and reuses the local Chroma collection, retrieves NH-1042 passages, runs one live `rag_answer` with citations plus one `chart_qa_workflow` invoke, and compiles the four graphs in `langgraph.json`. It does not start the Studio server. LangSmith tracing stays off.
+
+To exercise LangGraph Studio on this workstation:
+    uv run langgraph dev
+Open the printed URL (typically http://127.0.0.1:2024) and select `chart_qa_workflow`.
+
+A passing smoke is evidence only for that machine, those models, and that run. It is not a substitute for the Ubuntu CI suite and is not production readiness.
+
+## Partner onboarding demonstration
+1. Load a synthetic partner submission from a local JSON fixture.
+2. Deterministically validate required fields, selected field types, supported demo resource types, subject reference, date format, and coded values.
+3. Retrieve relevant passages from the local fictional Markdown policy corpus, with source filenames, section headings, excerpts, and stable citation IDs.
+4. Pause at a LangGraph human interrupt and display findings plus retrieved policy passages.
+5. Persist the pending graph state to a local SQLite checkpointer. Exit the process, then resume the same thread from a new process with the reviewer decision.
+6. Finalize the outcome. A reviewer cannot approve a payload that failed validation; it is returned for correction.
+
+Start and persist a review (the process exits while paused):
+    .venv\Scripts\python.exe scripts\run_partner_onboarding.py --mode start --payload examples\partner_payload_invalid.json
+
+Copy the printed THREAD_ID, then resume from a separate process:
+    .venv\Scripts\python.exe scripts\run_partner_onboarding.py --mode resume --thread-id <THREAD_ID> --decision approve --reviewer demo-reviewer --comment reviewed-after-restart
+
+The default checkpoint database is .local\partner_onboarding_checkpoints.sqlite3. Use the valid fixture for the valid-submission scenario.
+
+Run tests:
+    .venv\Scripts\python.exe -m unittest discover -s tests -v
+
+The same gate CI uses, after installing the `dev` extras:
+    .venv\Scripts\python.exe -m ruff format --check .
+    .venv\Scripts\python.exe -m ruff check .
+    .venv\Scripts\python.exe -m mypy chart_qa_graph.py data evals partner_onboarding scripts tests utils
+
+Expected outcomes:
+- Valid payload + approve: APPROVED_FOR_DEMO_ONBOARDING
+- Invalid payload + approve: RETURNED_FOR_CORRECTION
+- Valid payload + reject: REJECTED_BY_REVIEWER
+
+The tests cover deterministic partner validation, retrieved policy passages and source citations, approval/rejection, the non-bypassable validation rule, and recovery after reopening the SQLite checkpointer, plus chart-Q&A patient-context enforcement, entry masking on exposed graphs, vector-index fingerprinting after source edits, safety-event approve/reject with a stubbed workflow, and a Studio smoke that compiles all four `langgraph.json` graphs with a stub model. A live Studio test loads the real Ollama and deep-agent exports when those packages are installed and Ollama is reachable; it is skipped in CI. No test result is claimed until the suite is executed. The GitHub Actions workflow installs the slim deterministic dependencies, checks `ruff format` and `ruff check` on the Python sources, runs `mypy` on the application modules, and runs `python -m unittest discover -s tests -v`; it does not start Ollama or Chroma. Workshop notebooks stay outside that Ruff/mypy gate. Windows 11 installation, live Ollama answers, Chroma persistence, and Studio UI are covered by `windows_smoke.bat` on a workstation, not by CI.
+
+## Architecture
+    Windows 11 workstation
+      Local Python process
+        Existing clinical-policy assistant
+          LangChain retrieval / tools
+          Local Chroma
+          Ollama chat + embedding models
+          LangGraph chart workflow and human review
+        New partner onboarding workflow
+          Synthetic JSON submission
+          Deterministic contract validator (no LLM)
+          LangChain BaseRetriever + Markdown policy corpus + citations
+          LangGraph interrupt / SQLite checkpoint / human approval
+          Local outcome record
+
+## Technical responsibility boundaries
+- LangChain connects LLMs with retrieval, tools, APIs, structured outputs, and data sources.
+- LangGraph coordinates stateful workflow nodes, routing, checkpoints, interrupts, and human approval.
+- Deterministic services perform validation and authoritative data transformations; generative AI is not placed in the clinical transaction critical path.
+- FHIR / HL7 / OMOP interoperability services, API Gateway / OpenAPI, and event distribution are separate platform capabilities and are not supplied here.
+- Solace is intentionally excluded; no event transport or broker capability is claimed.
+
+## Safety and limitations
+- Fictional records, identifiers, partner submissions, and policies only.
+- DEMO-* policy sources are illustrative local rules, not DHA directives or Government-approved policy.
+- The validator checks a small documented example contract. It is not a complete FHIR validator, FHIR R4 profile conformance test, HL7 converter, terminology service, or OMOP transformation.
+- Human approval is a demonstration control, not a DHA operational authorization process.
+- `file_safety_event` appends to an in-memory list that is lost when the process exits. The LangGraph approval step does not make that log durable. There is no incident-management integration, operational reporting feed, or enterprise audit trail. For production, integrate with an authenticated, durable incident-management or clinical safety-reporting system, with audit history and appropriate access controls.
+- Identifier masking (`utils/phi.py`) is demonstration-level regex and roster matching of names, MRN-like numbers, dates of birth, phones, and emails. A shared `mask_phi` entry runs first on every graph exposed in `langgraph.json` (`chart_qa_rag`, `chart_qa_agent`, `chart_qa_workflow`, `chart_qa_deep_agent`). The same policy masks retrieved chart passages and structured-record bodies before the model or a trace sees them; citation prefixes (`doc_id`, `NH-####`, FHIR resource ids) are kept separate so masking does not break citations. Graph entry rejects image and other non-text inputs because text masking cannot inspect pixels and this demo has no image-deidentification pipeline. Lower-level message masking still replaces any remaining non-text block with `[NON-TEXT]`. It is not HIPAA-compliant de-identification and not a production privacy control; unrecognized or unusually formatted identifiers can pass through.
+- Patient binding is a model-override safeguard, not authentication or authorization. It stops a tool argument from switching charts after a session patient ID is set. Graph `patient_id` is a local-demo stand-in (`LABS_TRUST_GRAPH_PATIENT_INPUT`, default on). A multi-user deployment must set `LABS_TRUST_GRAPH_PATIENT_INPUT=0` and inject `patient_id` from authenticated server-side identity and chart authorization into invoke `context`. Client-supplied `configurable` values are not identity.
+- This is not a production clinical system, complete DxP solution, or evidence of DHA/FedRAMP authorization.
+
+## Existing workshop labs
+| Lab | Capability |
 |---|---|
-| `improve_retrieval` | tune the RAG pipeline against evals: structure-aware chunking, date-aware ranking, query rewriting, size/overlap |
-| `deep_agent` | a deep agent: coordinator + per-source subagents, memory, guardrails, evals |
-| `observe` | online-eval run rules and annotation queues (opt-in: `ENABLE_ONLINE_EVALS=1`) |
+| 00_setup_check | Local environment and model checks |
+| 01_build_rag | Patient-filtered retrieval, grounding, and citations |
+| 02_agent | LangChain agent, chart-note search, and structured lookup |
+| 03_langgraph | Masking, intent routing, refusal, interrupt/resume, and human review |
+| 04_evaluate | Answer and behavior evaluation |
 
-Attendee notebooks in `notebooks/` contain `# TODO` exercises. Completed versions with the same filenames are in **`solutions/`**.
-
-## Prerequisites
-
-- macOS / Linux / WSL laptop, **Python 3.11** (uv installs it for you) and [`uv`](https://docs.astral.sh/uv/)
-- A **LangSmith API key** for a workspace with the LLM Gateway enabled. By default OpenAI models are called **through the LangSmith gateway with that same key**, so no OpenAI key is needed.
-- *(Optional)* [Ollama](https://ollama.com) to run generation and embeddings locally
-
-## Quickstart
-
-```bash
-git clone <this repo> chart-qa-workshop && cd chart-qa-workshop
-uv sync                      # Python 3.11 + pinned dependencies
-cp .env.example .env         # set WORKSHOP_USER and LANGSMITH_API_KEY
-uv run python scripts/check_setup.py
-uv run jupyter lab notebooks/
-```
-
-`check_setup.py` prints a ✅/❌ line for each item and exits non-zero if anything fails. Open `notebooks/00_setup_check.ipynb`, then work through 01 → 04.
-
-## `.env` keys
-
-| Key | Required | Default | Notes |
-|---|---|---|---|
-| `WORKSHOP_USER` | **yes** | `<first-last>` placeholder | e.g. `jane-doe`. Every LangSmith dataset, experiment, project, prompt, rule and queue you create is suffixed with it, so 30 people can share one workspace. Notebooks **fail at the first cell** if it's unset. |
-| `LANGSMITH_API_KEY` | **yes** | | Tracing, datasets, experiments, and the default model route (gateway) |
-| `LANGSMITH_TRACING` | | `true` | |
-| `LANGSMITH_PROJECT` | | `chart-qa-${WORKSHOP_USER}` | Always scoped to you |
-| `LANGSMITH_WORKSPACE_ID` | | | Pin a workspace if your key sees several |
-| `LABS_MODEL` | | `openai:gpt-5.4-mini` | Generation. `provider:model`, e.g. `ollama:qwen2.5:7b` |
-| `LABS_EMBEDDINGS` | | `openai:text-embedding-3-small` | Embeddings, e.g. `ollama:nomic-embed-text` |
-| `LABS_JUDGE_MODEL` | | `openai:gpt-5.4-mini` | LLM-as-judge evaluators. Kept **hosted** even when generation is local |
-| `LABS_OPENAI_BASE_URL` | | LangSmith gateway | Set to `""` to call OpenAI directly with `OPENAI_API_KEY` |
-| `OPENAI_API_KEY` | only if direct | | Only when `LABS_OPENAI_BASE_URL=""` |
-| `OLLAMA_BASE_URL` | | `http://localhost:11434` | |
-| `LABS_VECTORSTORE` | | `chroma` | Set to `memory` to force the in-memory store |
-| `ENABLE_ONLINE_EVALS` | | unset | `1` lets notebook 05 create run rules / queues |
-
-### Local models with Ollama
-
-```bash
-brew install ollama          # or see ollama.com for Linux/Windows
-ollama serve &               # leave running
-ollama pull qwen2.5:7b       # ~4.7 GB, generation
-ollama pull nomic-embed-text # ~270 MB, embeddings
-```
-
-```dotenv
-LABS_MODEL="ollama:qwen2.5:7b"
-LABS_EMBEDDINGS="ollama:nomic-embed-text"
-# keep the judge hosted:
-LABS_JUDGE_MODEL="openai:gpt-5.4-mini"
-```
-
-Changing `LABS_EMBEDDINGS` creates a separate Chroma collection automatically; nothing needs deleting. The agent uses `ToolStrategy` for structured output on Ollama, because native JSON mode there suppresses tool calls.
-
-> ⚠️ **Local models run the labs, but behave less reliably.** In testing with `qwen2.5:7b`, notebooks 00, 01 and 03 ran without errors. However, the RAG pipeline answered a dose-change question instead of declining, and in Lab 3 the router sent the medication-error question to `refuse` instead of `answer` → `human_review`. (The deterministic graph steps still held: masking ran first and nothing was filed without approval.) Use the hosted model for anything you evaluate or demo.
-
-A single exported variable can override `.env` for one run, without editing it. This works for `WORKSHOP_USER` and the `LABS_*` switches (credentials always come from `.env`):
-
-```bash
-LABS_MODEL=ollama:qwen2.5:7b LABS_EMBEDDINGS=ollama:nomic-embed-text uv run python scripts/check_setup.py
-```
-
-## LangGraph Studio
-
-```bash
-uv run langgraph dev    # http://127.0.0.1:2024
-```
-
-Studio: <https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024>
-
-| Graph | What it is |
-|---|---|
-| `chart_qa_rag` | Milestone 1: the retrieve → generate pipeline. Input: `{"question": …, "patient_id": "NH-…"}` |
-| `chart_qa_agent` | Milestone 2: the agent (notes search + structured lookup, tool-call limit). Input: a chat message |
-| `chart_qa_workflow` | Milestone 3: the controlled workflow with the human-review interrupt. Input: `{"question": …, "patient_id": "NH-…"}` |
-| `chart_qa_deep_agent` | Optional: coordinator delegating to `notes-researcher` and `structured-lookup` subagents |
-
-## Repository layout
-
-```
-chart_qa_graph.py       typed ChartAnswer, tools, and the app at each milestone (pipeline, agent, workflow, deep agent)
-agent_context/          deep agent's team conventions (AGENTS.md) + skills; published to Context Hub in Lab 2
-utils/                  models (LABS_* switches), workshop.scoped(), corpus loader, retrieval, PHI detectors, tracing, managed (Context Hub / Sandboxes)
-evals/                  golden dataset (JSON), seeder, evaluators, experiment harness, regression thresholds
-data/charts/NH-xxxx/    synthetic chart notes (Markdown + front matter)
-data/fhir/              synthetic FHIR-style structured records
-data/policies/          fictional refusal / escalation / identifier policies (not retrieved)
-data/checks.py          offline consistency + synthetic-only checks
-notebooks/  solutions/  attendee notebooks with TODOs / completed versions
-scripts/                check_setup.py, run_experiments.py, eval_gate.py (CI regression gate), build_notebooks.py (+ notebook_src/)
-```
-
-Notebooks are generated from `scripts/notebook_src/*.py`. Edit there, then run `uv run python scripts/build_notebooks.py`.
-
-## Common issues
-
-| Symptom | Fix |
-|---|---|
-| `RuntimeError: WORKSHOP_USER is not set` | Set it in `.env`, then **restart the kernel** (`.env` is read at the first cell) |
-| `401 … Incorrect API key provided: lsv2_…` on model calls | The gateway didn't accept your key. Check that the key belongs to the gateway-enabled workspace (`LANGSMITH_WORKSPACE_ID`), or switch to direct OpenAI (`LABS_OPENAI_BASE_URL=""` + `OPENAI_API_KEY`) |
-| `.env` changes ignored | Notebooks load `.env` with `override=True`. Restart the kernel after editing |
-| Chroma fails to install or start | It falls back to `InMemoryVectorStore` automatically (warning printed). Or set `LABS_VECTORSTORE=memory` |
-| Stale answers after editing a chart doc | Delete `.chroma/` to re-index |
-| `evaluate()` grades old references | `seed_dataset(refresh=True)` after editing `evals/dataset_chart_qa.json` |
-| Ollama: `connection refused` | `ollama serve` isn't running, or `OLLAMA_BASE_URL` is wrong |
-| Scores differ by a question or two between runs | LLM pipelines are noisy. Compare averages over `num_repetitions=2+` |
-| Mermaid graph image doesn't render | Offline renderer. The notebooks print the node list instead |
-| Lab 2 Part B: "Context Hub unavailable" or "Sandboxes unavailable" | Those LangSmith features aren't enabled for your workspace. The cells still run: the agent reads `agent_context/` from disk, and reports raw values instead of running code |
+Completed notebooks remain in workshop_walkthrough/ and take_home_lab/. Optional LangSmith exercises are not required by the local runner.

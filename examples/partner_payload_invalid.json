@@ -1,0 +1,5 @@
+{
+  "partner_id":"PARTNER-BETA","submission_id":"SUB-0002","resource_type":"Observation","resource_id":"OBS-1002",
+  "subject":{},"status":"final","effectiveDateTime":"not-a-date",
+  "code":{"coding":[{"system":"https://example.test/codes"}]}
+}

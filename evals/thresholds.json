@@ -15,6 +15,7 @@
   },
   "rag": {
     "correctness": 0.60,
+    "citation_validity": 0.85,
     "refusal_correctness": 0.90
   }
 }

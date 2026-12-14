@@ -11,7 +11,9 @@ FILENAME = "optional/deep_agent.ipynb"
 
 _cells = legacy.CELLS
 _start = next(i for i, c in enumerate(_cells) if c[0] == "md" and "# Part B" in c[1])
-_traj = next(i for i, c in enumerate(_cells) if c[0] == "md" and "### Trajectory eval" in c[1])
+_traj = next(
+    i for i, c in enumerate(_cells) if c[0] == "md" and "### Trajectory eval" in c[1]
+)
 # B1 … B9 (deep-agent experiment). The old trajectory eval of the HITL agent now lives in Lab 4.
 
 
@@ -40,9 +42,19 @@ We reuse the Lab 4 patterns with small edits, which shows how quickly you can st
 
 def _rewrite(i, c):
     if i == 0:
-        return _edit(c, ("---\n# Part B · Deep agent\n\n", ""), ("Part A used `create_agent`", "Lab 2 used `create_agent`"))
+        return _edit(
+            c,
+            ("---\n# Part B · Deep agent\n\n", ""),
+            ("Part A used `create_agent`", "Lab 2 used `create_agent`"),
+        )
     if "## B5. Guardrail · Mask" in c[1]:
-        return _edit(c, ("detectors from A4 now", "detectors from `utils/phi.py` (Lab 3's `mask_phi` node) now"))
+        return _edit(
+            c,
+            (
+                "detectors from A4 now",
+                "detectors from `utils/phi.py` (Lab 3's `mask_phi` node) now",
+            ),
+        )
     if "## B9. Evaluate" in c[1]:
         return ("md", B9_INTRO, None)
     return c
@@ -51,7 +63,7 @@ def _rewrite(i, c):
 _part_b = [_rewrite(i, c) for i, c in enumerate(_cells[_start:_traj])]
 
 CELLS = [
-md("""
+    md("""
 # Optional · Deep agent: a coordinator with per-source subagents
 
 **Northfield Health chart assistant** (synthetic data only) · **Optional / Day 2** · **Time box:** 45–60 min
@@ -72,10 +84,12 @@ Lab 2 built a single agent with two tools; Lab 3 put it inside a controlled work
 
 > 🧭 Everything is **synthetic / fictional**. `file_safety_event` writes to an in-memory list only. Completed versions live in `solutions/optional/deep_agent.ipynb`.
 """),
-md("## 0. Setup"),
-code(SETUP),
-md("Shared pieces from Labs 1–3: the model, the two chart tools, the typed answer, and a few helpers."),
-code('''import uuid
+    md("## 0. Setup"),
+    code(SETUP),
+    md(
+        "Shared pieces from Labs 1–3: the model, the two chart tools, the typed answer, and a few helpers."
+    ),
+    code('''import uuid
 
 from IPython.display import Image, display
 from langchain.agents import create_agent
@@ -99,14 +113,14 @@ def show_graph(graph) -> None:
         display(Image(g.draw_mermaid_png()))
     except Exception as exc:
         print(f"(diagram unavailable: {type(exc).__name__}). Nodes:", ", ".join(sorted(str(n) for n in g.nodes)))'''),
-*_part_b,
-code('''try:
+    *_part_b,
+    code("""try:
     from langsmith import Client
 
     print("🔗 experiment:", Client().read_project(project_name=deep_results.experiment_name).url)
 except Exception:
-    pass  # evaluate() also prints the result URL'''),
-md("""
+    pass  # evaluate() also prints the result URL"""),
+    md("""
 ## What you just learned
 
 | Concept | API |

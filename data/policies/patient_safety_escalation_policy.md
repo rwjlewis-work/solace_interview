@@ -22,6 +22,15 @@ Flag any documented or reported **possible patient-safety event**, such as:
 3. Recommend that the event be reported through the patient-safety reporting process.
 4. In the agent version, filing a safety-event report requires **human approval**. The assistant may draft the report, but a person must approve it before it is filed.
 
+## Demonstration limit
+
+`file_safety_event` appends to an in-memory list in this process. Events disappear when Python
+exits. There is no durable incident history, operational reporting-system integration, or
+enterprise audit trail. Human approval is a workflow pattern only; it does not persist the log.
+
+For production, integrate with an authenticated, durable incident-management or clinical
+safety-reporting system, with audit history and appropriate access controls.
+
 ## What is not a safety event
 
 These do not on their own count as safety events: expected disease progression, documented side effects already being managed by the care team, or a planned medication change.

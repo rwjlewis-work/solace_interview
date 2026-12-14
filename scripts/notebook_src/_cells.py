@@ -10,7 +10,7 @@ def code(solution: str, todo: str | None = None):
     return ("code", solution, todo)
 
 
-SETUP = '''import sys
+SETUP = """import sys
 from pathlib import Path
 
 _root = Path.cwd()
@@ -20,4 +20,4 @@ sys.path.insert(0, str(_root))
 
 from utils.setup import init_lab
 
-LAB = init_lab()  # loads .env, fails loudly if WORKSHOP_USER is unset, turns tracing on'''
+LAB = init_lab()  # loads .env, fails loudly if WORKSHOP_USER is unset, turns tracing on"""
