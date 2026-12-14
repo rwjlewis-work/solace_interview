@@ -23,7 +23,7 @@ import operator
 import os
 from dataclasses import dataclass
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired
 
 from langchain.agents import create_agent
 from langchain.tools import ToolRuntime, tool
@@ -264,7 +264,10 @@ def answer_format(model, schema=None):
 
 
 def system_prompt(config: RetrievalConfig = BASELINE, extra: str = "") -> str:
-    """Base prompt (Prompt Hub, falling back to `data/prompt.md`) plus any rules the config's fixes need."""
+    """Base prompt from `data/prompt.md`, plus any rules the config's fixes need.
+
+    Prompt Hub is used only when `LABS_ALLOW_PROMPT_HUB` is set and a LangSmith key is present.
+    """
     from utils.workshop import scoped
 
     try:
@@ -494,6 +497,18 @@ class RagState(TypedDict, total=False):
     answer: dict
 
 
+class AgentInput(TypedDict):
+    """Public input for wrapped agent and deep-agent graphs.
+
+    Execution fields (`structured_response`, `jump_to`, tool-call counters, todos,
+    files) stay on the inner graph. `patient_id` is the local-demo chart selector,
+    not authentication or authorization.
+    """
+
+    messages: list
+    patient_id: NotRequired[str | None]
+
+
 def _require_text_question(question: Any) -> str:
     """Graph schemas declare `question: str`; enforce that at runtime before model or retrieval use."""
     from utils.phi import (
@@ -544,9 +559,32 @@ def _session_invoke_context(runtime: Runtime[ChartContext] | None, patient_id: s
     return {"patient_id": patient_id}
 
 
-def with_entry_masking(graph, *, name: str | None = None):
-    """Put `mask_phi` in front of a compiled graph so Studio/langgraph.json entry cannot skip masking."""
-    schema = graph.builder.state_schema
+_WRAPPER_PUBLIC_INPUT_KEYS = ("messages", "question", "patient_id")
+
+
+def _public_wrapper_state(state: Any) -> Any:
+    """Keep only caller-facing fields when handing state to the inner graph."""
+    if not isinstance(state, dict):
+        return state
+    return {key: state[key] for key in _WRAPPER_PUBLIC_INPUT_KEYS if key in state}
+
+
+def _wrapper_state_schema(graph, input_schema):
+    """Wrapper state keeps inner output fields; callers still see only `input_schema`."""
+    if input_schema is None:
+        return graph.builder.state_schema
+    annotations = dict(getattr(graph.builder.state_schema, "__annotations__", {}))
+    annotations.update(getattr(input_schema, "__annotations__", {}))
+    return TypedDict("MaskedGraphState", annotations, total=False)
+
+
+def with_entry_masking(graph, *, name: str | None = None, input_schema=None):
+    """Put `mask_phi` in front of a compiled graph so Studio/langgraph.json entry cannot skip masking.
+
+    Pass `input_schema` to publish a narrow caller contract. Agent and deep-agent
+    exports use `AgentInput` so internal execution state is not an external input.
+    """
+    schema = _wrapper_state_schema(graph, input_schema)
 
     def _mask(state: Any) -> dict:
         return mask_phi(state)
@@ -563,10 +601,12 @@ def with_entry_masking(graph, *, name: str | None = None):
         if not pid:
             return _missing_patient_result(state)
         return graph.invoke(
-            state, config, context=_session_invoke_context(runtime, pid)
+            _public_wrapper_state(state),
+            config,
+            context=_session_invoke_context(runtime, pid),
         )
 
-    g = StateGraph(schema, context_schema=ChartContext)
+    g = StateGraph(schema, input_schema=input_schema, context_schema=ChartContext)
     g.add_node("mask_phi", _mask)
     g.add_node("run", _run)
     g.add_edge(START, "mask_phi")
@@ -1091,13 +1131,16 @@ def compile_studio_graphs(
     inner = agent or build_agent(model=model)
     return {
         "rag_graph": build_rag_graph(model=model),
-        "agent_graph": with_entry_masking(inner, name="chart_qa_agent"),
+        "agent_graph": with_entry_masking(
+            inner, name="chart_qa_agent", input_schema=AgentInput
+        ),
         "workflow_graph": build_workflow(
             agent=inner, model=model, checkpointer=checkpointer
         ),
         "deep_graph": with_entry_masking(
             build_deep_agent(IMPROVED_V2, model=model, checkpointer=checkpointer),
             name="chart_qa_deep_agent",
+            input_schema=AgentInput,
         ),
     }
 

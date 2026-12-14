@@ -52,7 +52,7 @@ def publish_agent_context(
             description=description
             or "SYNTHETIC Northfield Health chart deep agent: team conventions + skills",
         )
-    except Exception as exc:  # noqa: BLE001: the lab continues with local files
+    except Exception as exc:  # noqa: BLE001  # the lab continues with local files
         print(
             f"Context Hub unavailable ({type(exc).__name__}: {str(exc)[:120]}); using local agent_context/ instead."
         )

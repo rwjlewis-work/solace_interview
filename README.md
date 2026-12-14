@@ -27,6 +27,7 @@ See docs/DHA_EIDS_DxP_CROSSWALK.md, docs/DEMO_EVIDENCE.md, and docs/INTEGRATION_
 - LangGraph workflows execute in the local Python process.
 - Partner validation and local policy retrieval are deterministic Python; no LLM call is made in the validation or review path. Policy retrieval uses a LangChain `BaseRetriever` over fictional Markdown documents, ranks passages lexically, and returns source/section citations.
 - No Solace, message broker, hosted model API, hosted embeddings, or cloud runtime is required.
+- Graph construction uses the committed local system prompt in `data/prompt.md`. A configured `LANGSMITH_API_KEY` does not contact Prompt Hub. Set `LABS_ALLOW_PROMPT_HUB=1` only when you deliberately want remote prompt management.
 - LangSmith tracing is disabled by default. Optional notebook features that explicitly enable LangSmith may transmit selected trace/evaluation data; they are not required for this local demo.
 
 ## Windows 11 quick start

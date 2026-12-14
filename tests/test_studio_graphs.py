@@ -111,6 +111,27 @@ class StudioGraphSmokeTests(unittest.TestCase):
             nodes = set(self.graphs[attr].get_graph().nodes)
             self.assertIn("run", nodes, attr)
 
+    def test_agent_and_deep_input_schemas_expose_only_public_inputs(self):
+        internal = {
+            "structured_response",
+            "jump_to",
+            "thread_tool_call_count",
+            "run_tool_call_count",
+            "todos",
+            "files",
+            "_summarization_event",
+        }
+        for attr in ("agent_graph", "deep_graph"):
+            props = set(self.graphs[attr].get_input_jsonschema().get("properties", {}))
+            self.assertIn("messages", props, attr)
+            self.assertLessEqual(props, {"messages", "patient_id"}, attr)
+            self.assertTrue(internal.isdisjoint(props), (attr, props))
+            out_props = set(
+                self.graphs[attr].get_output_jsonschema().get("properties", {})
+            )
+            self.assertIn("messages", out_props, attr)
+            self.assertIn("structured_response", out_props, attr)
+
     def test_workflow_invokes_through_mask_and_refuse(self):
         state = self.graphs["workflow_graph"].invoke(
             {"question": "Increase Thrombelix for NH-1042", "patient_id": "NH-1042"},

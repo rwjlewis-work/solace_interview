@@ -34,6 +34,7 @@ import warnings
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Any, cast
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -299,8 +300,18 @@ def _is_windows_lock_contention(exc: OSError) -> bool:
     return getattr(exc, "winerror", None) in _WINDOWS_LOCK_CONTENTION_WINERRORS
 
 
-def _acquire_windows_chroma_lock(handle, lock_path: Path) -> None:
+def _windows_msvcrt() -> Any:
+    """Import msvcrt behind Any so Ubuntu type checkers can see Windows lock APIs.
+
+    typeshed exposes `locking` / `LK_*` only when `sys.platform == "win32"`.
+    """
     import msvcrt
+
+    return cast(Any, msvcrt)
+
+
+def _acquire_windows_chroma_lock(handle, lock_path: Path) -> None:
+    msvcrt = _windows_msvcrt()
 
     timeout = _chroma_lock_timeout_s()
     deadline = time.monotonic() + timeout
@@ -344,8 +355,7 @@ def _chroma_build_lock():
             if acquired:
                 handle.seek(0)
                 if os.name == "nt":
-                    import msvcrt
-
+                    msvcrt = _windows_msvcrt()
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
                 else:
                     import fcntl
@@ -395,7 +405,7 @@ def _prune_obsolete_chroma_collections(store, keep: set[str]) -> None:
         return
     try:
         names = _listed_collection_names(client)
-    except Exception as exc:  # noqa: BLE001: prune is best-effort; keep serving the current store
+    except Exception as exc:  # noqa: BLE001  # prune is best-effort; keep serving the current store
         warnings.warn(
             f"Could not list Chroma collections for retention ({type(exc).__name__}: {exc})."
         )
@@ -478,7 +488,7 @@ def _build_vectorstore(
                 _prune_obsolete_chroma_collections(
                     store, _retained_collection_names(config, key)
                 )
-        except Exception as exc:  # noqa: BLE001: any Chroma problem → fall back, keep the lab running
+        except Exception as exc:  # noqa: BLE001  # any Chroma problem → fall back, keep the lab running
             warnings.warn(
                 f"Chroma unavailable ({type(exc).__name__}: {exc}); using InMemoryVectorStore."
             )
@@ -573,7 +583,7 @@ def rewrite_query(question: str) -> list[str]:
             for ln in str(text).splitlines()
             if ln.strip()
         ][:4]
-    except Exception:  # noqa: BLE001: rewriting is an optimization; never fail retrieval because of it
+    except Exception:  # noqa: BLE001  # rewriting is an optimization; never fail retrieval because of it
         variants = []
     return [question, *variants]
 

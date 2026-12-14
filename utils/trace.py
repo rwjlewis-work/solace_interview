@@ -47,7 +47,7 @@ def invoke_traced(
             result = graph.invoke(inputs, **kwargs)
         try:
             print("🔗 trace:", _peek_url(cb))
-        except Exception:  # noqa: BLE001: a missing link must never break the lab
+        except Exception:  # noqa: BLE001  # a missing link must never break the lab
             pass
         return result
     return graph.invoke(inputs, **kwargs)
@@ -89,7 +89,7 @@ def trace_url(run_id) -> str | None:
             run=cast(RunBase, SimpleNamespace(id=run_id, trace_id=run_id)),
             project_name=os.getenv("LANGSMITH_PROJECT"),
         )
-    except Exception:  # noqa: BLE001: a missing link must never break the lab
+    except Exception:  # noqa: BLE001  # a missing link must never break the lab
         return None
     m = _RUN_URL_RE.match(raw)
     return (

@@ -45,6 +45,25 @@ class FhirCacheInvalidationTests(unittest.TestCase):
         self.assertEqual("Coagulor", first["MedicationStatement"][0]["medication"])
         self.assertEqual("Thrombelix", second["MedicationStatement"][0]["medication"])
 
+    def test_same_size_replacement_with_preserved_mtime_reloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fhir_dir = Path(tmp)
+            path = fhir_dir / "NH-1042.json"
+            _write_record(path, "Med-AAAA")
+            with patch("utils.corpus.FHIR_DIR", fhir_dir):
+                first = load_fhir("NH-1042")
+                before = path.stat()
+                _write_record(path, "Med-BBBB")
+                after_write = path.stat()
+                self.assertEqual(before.st_size, after_write.st_size)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                restored = path.stat()
+                self.assertEqual(before.st_size, restored.st_size)
+                self.assertEqual(before.st_mtime_ns, restored.st_mtime_ns)
+                second = load_fhir("NH-1042")
+        self.assertEqual("Med-AAAA", first["MedicationStatement"][0]["medication"])
+        self.assertEqual("Med-BBBB", second["MedicationStatement"][0]["medication"])
+
     def test_replacement_with_same_patient_file_reloads(self):
         with tempfile.TemporaryDirectory() as tmp:
             fhir_dir = Path(tmp)
@@ -114,7 +133,7 @@ class FhirCacheInvalidationTests(unittest.TestCase):
                     first = load_fhir("NH-1042")
                     second = load_fhir("NH-1042")
         self.assertIs(first, second)
-        self.assertEqual(1, reads["count"])
+        self.assertGreaterEqual(reads["count"], 2)
         self.assertEqual("Thrombelix", second["MedicationStatement"][0]["medication"])
 
 

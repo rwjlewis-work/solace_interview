@@ -12,15 +12,16 @@ from unittest.mock import patch
 from evals.evaluators import citation_validity
 from utils.corpus import load_documents
 from utils.models import allow_remote_ollama, ollama_base_url
-from chart_qa_graph import mask_phi
+from chart_qa_graph import PROMPT_PATH, mask_phi, system_prompt
 from utils.phi import NonTextInputRejected, mask_entry_state
+from utils.prompts import clear_prompt_cache, get_prompt, prompt_hub_enabled
 from utils.retrieval import (
     IMPROVED_V2,
     _chroma_build_lock,
     _corpus_fingerprint,
     structure_chunks,
 )
-from utils.setup import ensure_local_runtime
+from utils.setup import SHELL_OVERRIDABLE, ensure_local_runtime
 
 
 class LocalRuntimeTests(unittest.TestCase):
@@ -81,6 +82,68 @@ class OllamaUrlTests(unittest.TestCase):
         with patch.dict(os.environ, env):
             self.assertTrue(allow_remote_ollama())
             self.assertEqual("http://ollama.example.invalid:11434", ollama_base_url())
+
+
+class PromptHubOptInTests(unittest.TestCase):
+    def setUp(self):
+        clear_prompt_cache()
+        self._saved = {
+            key: os.environ.get(key)
+            for key in ("LANGSMITH_API_KEY", "LABS_ALLOW_PROMPT_HUB")
+        }
+
+    def tearDown(self):
+        clear_prompt_cache()
+        for key, value in self._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def test_api_key_alone_does_not_pull_prompt_hub(self):
+        os.environ["LANGSMITH_API_KEY"] = "test-key"
+        os.environ.pop("LABS_ALLOW_PROMPT_HUB", None)
+        with patch("langsmith.Client") as client_cls:
+            text = get_prompt("chart-qa-system", "local fallback")
+            prompt = system_prompt()
+        self.assertFalse(prompt_hub_enabled())
+        self.assertEqual("local fallback", text)
+        self.assertEqual(PROMPT_PATH.read_text().strip(), prompt)
+        client_cls.assert_not_called()
+
+    def test_opt_in_pulls_once_and_reuses_the_cached_prompt(self):
+        pulled = types.SimpleNamespace(template="remote chart prompt")
+        with (
+            patch.dict(
+                os.environ,
+                {"LANGSMITH_API_KEY": "test-key", "LABS_ALLOW_PROMPT_HUB": "1"},
+            ),
+            patch("langsmith.Client") as client_cls,
+        ):
+            client_cls.return_value.pull_prompt.return_value = pulled
+            first = get_prompt("chart-qa-system", "local fallback")
+            second = get_prompt("chart-qa-system", "local fallback")
+        self.assertEqual("remote chart prompt", first)
+        self.assertEqual("remote chart prompt", second)
+        self.assertEqual(1, client_cls.return_value.pull_prompt.call_count)
+
+    def test_failed_prompt_hub_pull_is_not_cached(self):
+        with (
+            patch.dict(
+                os.environ,
+                {"LANGSMITH_API_KEY": "test-key", "LABS_ALLOW_PROMPT_HUB": "1"},
+            ),
+            patch("langsmith.Client") as client_cls,
+        ):
+            client_cls.return_value.pull_prompt.side_effect = RuntimeError("offline")
+            first = get_prompt("chart-qa-system", "local fallback")
+            second = get_prompt("chart-qa-system", "local fallback")
+        self.assertEqual("local fallback", first)
+        self.assertEqual("local fallback", second)
+        self.assertEqual(2, client_cls.return_value.pull_prompt.call_count)
+
+    def test_prompt_hub_flag_survives_dotenv_reload(self):
+        self.assertIn("LABS_ALLOW_PROMPT_HUB", SHELL_OVERRIDABLE)
 
 
 class NonTextMaskingTests(unittest.TestCase):

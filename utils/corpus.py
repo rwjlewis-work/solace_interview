@@ -8,6 +8,7 @@ policy documents in `data/policies/` are deliberately **excluded** from retrieva
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -192,13 +193,17 @@ def fhir_record_path(patient_id: object) -> Path:
     return path
 
 
-_FHIR_CACHE: dict[str, tuple[int, int, dict]] = {}
+_FHIR_CACHE: dict[str, tuple[tuple[int, int], str, dict]] = {}
 _FHIR_CACHE_LOCK = threading.Lock()
 _FHIR_READ_ATTEMPTS = 8
 
 
 def _fhir_signature(stat) -> tuple[int, int]:
     return (stat.st_mtime_ns, stat.st_size)
+
+
+def _fhir_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _clear_fhir_cache() -> None:
@@ -209,8 +214,9 @@ def _clear_fhir_cache() -> None:
 def load_fhir(patient_id: str) -> dict:
     """Load a roster patient's FHIR-style JSON.
 
-    Cached in process, keyed by the file's modification time and size. An edit,
-    replacement, or deletion is visible on the next call without restarting.
+    Parsed records are cached in process. Each call re-reads the file and compares
+    a content hash, so a same-size replacement that preserves modification time is
+    still visible on the next call without restarting.
     """
     path = fhir_record_path(patient_id)
     pid = path.stem
@@ -223,22 +229,12 @@ def load_fhir(patient_id: str) -> dict:
                 _FHIR_CACHE.pop(pid, None)
             raise KeyError(f"No structured record for {pid!r}") from exc
         signature = _fhir_signature(before)
-        with _FHIR_CACHE_LOCK:
-            cached = _FHIR_CACHE.get(pid)
-            if cached and (cached[0], cached[1]) == signature:
-                return cached[2]
         try:
-            record = json.loads(path.read_text())
+            text = path.read_text()
         except FileNotFoundError as exc:
             with _FHIR_CACHE_LOCK:
                 _FHIR_CACHE.pop(pid, None)
             raise KeyError(f"No structured record for {pid!r}") from exc
-        patient = record.get("patient") if isinstance(record, dict) else None
-        embedded_id = patient.get("id") if isinstance(patient, dict) else None
-        if embedded_id != pid:
-            raise ValueError(
-                f"{path.name}: patient.id {embedded_id!r} does not match filename {pid!r}"
-            )
         try:
             after = path.stat()
         except FileNotFoundError as exc:
@@ -248,8 +244,20 @@ def load_fhir(patient_id: str) -> dict:
         if _fhir_signature(after) != signature:
             last_error = RuntimeError(f"{path.name} changed while it was being read")
             continue
+        digest = _fhir_digest(text)
         with _FHIR_CACHE_LOCK:
-            _FHIR_CACHE[pid] = (signature[0], signature[1], record)
+            cached = _FHIR_CACHE.get(pid)
+            if cached and cached[0] == signature and cached[1] == digest:
+                return cached[2]
+        record = json.loads(text)
+        patient = record.get("patient") if isinstance(record, dict) else None
+        embedded_id = patient.get("id") if isinstance(patient, dict) else None
+        if embedded_id != pid:
+            raise ValueError(
+                f"{path.name}: patient.id {embedded_id!r} does not match filename {pid!r}"
+            )
+        with _FHIR_CACHE_LOCK:
+            _FHIR_CACHE[pid] = (signature, digest, record)
         return record
     raise RuntimeError(
         f"Could not read a stable version of {path.name} after {_FHIR_READ_ATTEMPTS} attempts"
