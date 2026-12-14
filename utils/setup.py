@@ -61,6 +61,30 @@ def quiet_known_warnings():
     warnings.filterwarnings("ignore", category=UserWarning, module=r"pydantic.*")
 
 
+def resolve_langsmith_project(*, tracing: bool) -> tuple[str | None, str]:
+    """Return (workshop user or None, tracing project name). Always a usable project."""
+    from utils.workshop import scoped, workshop_user
+
+    user = None
+    if (os.environ.get("WORKSHOP_USER") or "").strip():
+        user = workshop_user()
+    elif tracing or os.getenv("LANGSMITH_API_KEY"):
+        # Notebooks and evals scope LangSmith names by WORKSHOP_USER.
+        user = workshop_user()
+
+    project = (os.getenv("LANGSMITH_PROJECT") or "").strip()
+    if user:
+        if "${WORKSHOP_USER}" in project:
+            project = project.replace("${WORKSHOP_USER}", user)
+        # Keep traces and evals on this attendee's project, never a shared default.
+        if not project or user not in project:
+            project = scoped("chart-qa")
+        os.environ["LANGSMITH_PROJECT"] = project
+    elif not project:
+        project = "chart-qa"
+    return user, project
+
+
 def init_lab(*, require_langsmith=False, quiet=False):
     quiet_known_warnings()
     load_env()
@@ -77,8 +101,11 @@ def init_lab(*, require_langsmith=False, quiet=False):
         raise RuntimeError(
             "Tracing is enabled but LANGSMITH_API_KEY is missing. Set LANGSMITH_TRACING=false."
         )
+    user, project = resolve_langsmith_project(tracing=tracing)
     info = {
         "runtime": "local Ollama",
+        "workshop_user": user or "(unset)",
+        "langsmith_project": project,
         "tracing": "LangSmith opt-in" if tracing else "disabled (local)",
         "model": model_id(),
         "embeddings": embeddings_id(),

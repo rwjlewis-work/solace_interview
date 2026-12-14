@@ -21,13 +21,15 @@ import itertools
 import json
 import operator
 import os
+import re
 from dataclasses import dataclass
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired
 
 from langchain.agents import create_agent
-from langchain.tools import ToolRuntime, tool
+from langchain.tools import InjectedToolArg, ToolRuntime, tool
 from langchain_core.documents import Document
+from langchain_core.exceptions import OutputParserException
 from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
@@ -41,7 +43,7 @@ from utils.corpus import DATA_DIR, load_fhir, normalize_patient_id
 
 if TYPE_CHECKING:
     from deepagents import SubAgent
-from utils.models import get_model
+from utils.models import get_model, get_structured_model
 from utils.prompts import get_prompt
 from utils.retrieval import (
     BASELINE,
@@ -117,6 +119,43 @@ class ChartAnswer(BaseModel):
         default=None,
         description="1-2 factual sentences: what, when, source. Null if none.",
     )
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_JSON_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+
+def _json_payload(text: str) -> str:
+    cleaned = _THINK_BLOCK.sub("", text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = _JSON_FENCE.sub("", cleaned).strip()
+    return cleaned
+
+
+def recover_structured(schema, text: str):
+    """Parse a schema object out of model text that may include thinking or a JSON fence."""
+    payload = _json_payload(text)
+    start = payload.find("{")
+    if start < 0:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(payload[start:])
+    except json.JSONDecodeError:
+        return None
+    if isinstance(schema, type) and issubclass(schema, BaseModel):
+        return schema.model_validate(obj)
+    return obj
+
+
+def invoke_structured(model, schema, messages):
+    """Invoke `with_structured_output`, recovering JSON if the parser rejects thinking text."""
+    try:
+        return model.with_structured_output(schema).invoke(messages)
+    except OutputParserException as exc:
+        recovered = recover_structured(schema, getattr(exc, "llm_output", "") or "")
+        if recovered is None:
+            raise
+        return recovered
 
 
 @dataclass
@@ -292,7 +331,7 @@ def make_search_tool(config: RetrievalConfig = BASELINE):
     def search_chart_notes(
         query: str,
         patient_id: str | None = None,
-        runtime: ToolRuntime | None = None,
+        runtime: Annotated[ToolRuntime | None, InjectedToolArg()] = None,
     ) -> str:
         """Search the patient's chart notes (progress notes, discharge summaries, consults, nursing notes,
         medication and problem lists). Pass the NH-#### patient ID to restrict results to that patient.
@@ -315,7 +354,7 @@ def lookup_structured_record(
     patient_id: str,
     resource_type: _RESOURCE,
     contains: str | None = None,
-    runtime: ToolRuntime | None = None,
+    runtime: Annotated[ToolRuntime | None, InjectedToolArg()] = None,
 ) -> str:
     """Look up the patient's STRUCTURED record (simplified FHIR-style JSON): MedicationStatement
     (meds with status, dose, start/end dates), Observation (labs and vitals with dates), or Condition.
@@ -359,7 +398,7 @@ def file_safety_event(
     summary: str,
     source_doc_id: str,
     patient_id: str | None = None,
-    runtime: ToolRuntime | None = None,
+    runtime: Annotated[ToolRuntime | None, InjectedToolArg()] = None,
 ) -> str:
     """Append a synthetic patient-safety event to the in-memory demo log.
 
@@ -430,9 +469,9 @@ def rag_generate(
     config: RetrievalConfig = RAG_CONFIG,
 ) -> ChartAnswer:
     """Step 2: one model call that must return a typed, cited `ChartAnswer`."""
-    model = model or get_model()
+    model = model or get_structured_model()
     messages = rag_messages(question, patient_id, format_docs(docs, config), config)
-    return model.with_structured_output(ChartAnswer).invoke(messages)
+    return invoke_structured(model, ChartAnswer, messages)
 
 
 @traceable(name="chart_qa_rag", run_type="chain")
@@ -617,7 +656,7 @@ def with_entry_masking(graph, *, name: str | None = None, input_schema=None):
 
 def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
     """The same two steps as a two-node LangGraph graph, so Studio can show them (Lab 3 explains graphs)."""
-    model = model or get_model()
+    model = model or get_structured_model()
     rag_config = config
 
     def mask_phi_node(state: RagState) -> dict:
@@ -653,11 +692,7 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
         msgs = rag_messages(
             _require_text_question(state.get("question")), pid, context, rag_config
         )
-        return {
-            "answer": model.with_structured_output(ChartAnswer)
-            .invoke(msgs)
-            .model_dump()
-        }
+        return {"answer": invoke_structured(model, ChartAnswer, msgs).model_dump()}
 
     g = StateGraph(RagState, input_schema=RagInput, context_schema=ChartContext)
     g.add_node("mask_phi", mask_phi_node)
@@ -680,7 +715,12 @@ TOOL_RULES = """## Tools (agent version)
 - `search_chart_notes`: narrative notes (what was documented, by whom, why). Search again with different
   wording (clinical shorthand, synonyms, "addendum") if the first results don't answer the question.
 - Use both when a question needs both, and reconcile them: the newest dated source wins.
-- Never answer from memory: look before you say something is or is not in the record."""
+- Never answer from memory: look before you say something is or is not in the record.
+- When you have enough evidence, finish by calling the `ChartAnswer` tool with `disposition`,
+  `answer`, `citations`, and `safety_event`. A plain-text final message is not the typed answer.
+- If a follow-up such as "it" is ambiguous because this thread has no prior medication or finding,
+  still finish with `ChartAnswer`. Put the clarifying question in `answer`. Do not reply with a
+  plain-text question."""
 
 
 def agent_tools(config: RetrievalConfig = RAG_CONFIG) -> list:
@@ -731,6 +771,72 @@ def agent_tool_calls(messages) -> list[str]:
     return [
         tc["name"] for m in messages for tc in (getattr(m, "tool_calls", None) or [])
     ]
+
+
+def is_tool_call_parse_error(exc: BaseException) -> bool:
+    """Ollama raises this when Qwen emits a truncated or malformed XML tool call."""
+    text = str(exc).lower()
+    return "xml syntax error" in text or "tool call parsing failed" in text
+
+
+def failed_agent_result(question: str, exc: BaseException) -> dict:
+    """A typed fallback so eval targets still return an `answer` after a tool-call parse crash."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    answer = ChartAnswer(
+        disposition="not_in_record",
+        answer=(
+            "The local model returned an incomplete tool call, so this run has no cited "
+            f"chart answer ({type(exc).__name__})."
+        ),
+        citations=[],
+        safety_event=False,
+    )
+    return {
+        "messages": [
+            HumanMessage(content=question),
+            AIMessage(content=answer.answer),
+        ],
+        "structured_response": answer,
+    }
+
+
+def invoke_chart_agent(
+    agent,
+    question: str,
+    patient_id: str | None,
+    *,
+    config=None,
+    attempts: int = 3,
+) -> dict:
+    """Invoke the chart agent, retrying Ollama XML tool-call parse failures."""
+    messages: list[dict] = [{"role": "user", "content": question}]
+    last_error: BaseException | None = None
+    for attempt in range(attempts):
+        try:
+            kwargs: dict[str, Any] = {"context": {"patient_id": patient_id}}
+            if config is not None:
+                kwargs["config"] = config
+            return agent.invoke({"messages": messages}, **kwargs)
+        except Exception as exc:
+            if not is_tool_call_parse_error(exc):
+                raise
+            last_error = exc
+            if attempt == attempts - 1:
+                break
+            messages = [
+                {"role": "user", "content": question},
+                {
+                    "role": "user",
+                    "content": (
+                        "The previous tool call was incomplete XML. Call the chart tools "
+                        "or ChartAnswer again with complete arguments."
+                    ),
+                },
+            ]
+    return failed_agent_result(
+        question, last_error or RuntimeError("tool call parse failed")
+    )
 
 
 def answer_from_result(result: dict) -> dict:
@@ -835,20 +941,23 @@ def build_workflow(
 ):
     """Lab 3: the agent becomes ONE node in an explicit graph. Masking always runs first, decision requests are
     refused without calling the agent, and a safety report is filed only after a human approves it."""
+    router_model = model if model is not None else get_structured_model()
     model = model or get_model()
     agent = agent or build_agent(model=model)
-    router = model.with_structured_output(Intent)
+    router = router_model
 
     def mask_phi_node(state: ChartState) -> dict:
         return {**mask_phi(state), "path": ["mask_phi"]}
 
     def classify(state: ChartState) -> dict:
         question = _require_text_question(state.get("question"))
-        verdict = router.invoke(
+        verdict = invoke_structured(
+            router,
+            Intent,
             [
                 {"role": "system", "content": CLASSIFY_PROMPT},
                 {"role": "user", "content": question},
-            ]
+            ],
         )
         return {"intent": verdict.intent, "path": ["classify"]}
 
@@ -882,11 +991,7 @@ def build_workflow(
                 "trajectory": [],
                 "path": ["answer"],
             }
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": state["question"]}]},
-            context={"patient_id": pid},
-            config=config,
-        )
+        result = invoke_chart_agent(agent, state["question"], pid, config=config)
         return {
             "session_patient_id": pid,
             "answer": answer_from_result(result),
@@ -989,7 +1094,9 @@ AGENT_RULES = """## Tools and escalation (agent version)
   cite it as [source: fhir/<id>.json#<resource id>].
 - If you find a possible patient-safety event, call `file_safety_event` ONCE with a factual summary and
   the source doc_id. A human reviewer must approve it before it is filed. If the reviewer rejects it,
-  do not retry; say it was not filed."""
+  do not retry; say it was not filed.
+- When you have enough evidence, finish by calling the `ChartAnswer` tool with `disposition`,
+  `answer`, `citations`, and `safety_event`. A plain-text final message is not the typed answer."""
 
 
 def build_hitl_agent(
@@ -1033,7 +1140,9 @@ You have no record tools of your own except `file_safety_event`. Delegate with t
 Always include the NH-#### patient ID and the exact question in each task description. For questions
 that need both sources, delegate to both, then reconcile (newest dated source wins) and answer.
 If any subagent reports 'SAFETY EVENT: yes', set safety_event=true with a factual summary, even if the
-question did not ask about safety. Do not use the filesystem tools. Never make clinical decisions."""
+question did not ask about safety. Do not use the filesystem tools. Never make clinical decisions.
+When you have enough evidence, finish by calling the `ChartAnswer` tool with `disposition`,
+`answer`, `citations`, and `safety_event`."""
 
 
 def deep_subagents(config: RetrievalConfig = IMPROVED_V2) -> list[SubAgent]:

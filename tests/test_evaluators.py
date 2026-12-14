@@ -276,6 +276,11 @@ class CitationValidityTests(unittest.TestCase):
         self.assertIn("unknown resource", result["comment"])
         self.assertNotIn("missing section", result["comment"])
 
+    def test_missing_answer_is_scored_not_raised(self):
+        result = citation_validity(INPUTS, {}, REF)
+        self.assertFalse(result["score"])
+        self.assertIn("no citations", result["comment"])
+
 
 if __name__ == "__main__":
     unittest.main()

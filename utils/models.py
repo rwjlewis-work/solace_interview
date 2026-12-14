@@ -11,6 +11,12 @@ DEFAULT_MODEL = "ollama:qwen3.5:9b"
 DEFAULT_EMBEDDINGS = "ollama:qwen3-embedding:0.6b"
 DEFAULT_JUDGE_MODEL = DEFAULT_MODEL
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
+# Ollama's runtime default is far smaller than Qwen 3.5's trained window. Agent loops that
+# keep retrieved passages in the prompt otherwise stop with done_reason=length.
+DEFAULT_NUM_CTX = 16384
+# Structured JSON and judges must finish inside the context window. Uncapped Qwen thinking
+# can fill all 16384 tokens and return text the JSON parser cannot read.
+DEFAULT_STRUCTURED_NUM_PREDICT = 4096
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _OPT_IN_TRUE = {"1", "true", "yes", "on"}
 
@@ -70,6 +76,7 @@ def ollama_base_url() -> str:
 
 def get_model(spec: str | None = None, **kwargs):
     kwargs.setdefault("temperature", 0)
+    kwargs.setdefault("num_ctx", DEFAULT_NUM_CTX)
     return init_chat_model(
         _local_spec(spec or model_id(), "model"),
         base_url=ollama_base_url(),
@@ -77,7 +84,21 @@ def get_model(spec: str | None = None, **kwargs):
     )
 
 
+def get_structured_model(spec: str | None = None, **kwargs):
+    """Chat model for schema-constrained JSON (`with_structured_output`).
+
+    Qwen 3.5 thinking is left on for ordinary chat and tool loops. Structured calls
+    need the JSON object in `message.content`, so thinking stays off unless the
+    caller overrides `reasoning`.
+    """
+    kwargs.setdefault("reasoning", False)
+    kwargs.setdefault("num_predict", DEFAULT_STRUCTURED_NUM_PREDICT)
+    return get_model(spec, **kwargs)
+
+
 def get_judge_model(**kwargs):
+    kwargs.setdefault("reasoning", False)
+    kwargs.setdefault("num_predict", DEFAULT_STRUCTURED_NUM_PREDICT)
     return get_model(judge_model_id(), **kwargs)
 
 

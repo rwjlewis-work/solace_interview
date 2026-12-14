@@ -12,11 +12,13 @@ from collections import defaultdict
 
 from chart_qa_graph import (
     RAG_CONFIG,
+    ChartAnswer,
     agent_tool_calls,
     answer_from_result,
     build_agent,
     build_rag_agent,
     build_workflow,
+    invoke_chart_agent,
     rag_answer,
 )
 from evals.evaluators import ALL_EVALUATORS, ANSWER_EVALUATORS, BEHAVIOR_EVALUATORS
@@ -64,11 +66,26 @@ def _openai_messages(messages) -> list[dict]:
     return convert_to_openai_messages(messages)
 
 
+def _failed_answer(exc: BaseException) -> dict:
+    return ChartAnswer(
+        disposition="not_in_record",
+        answer=(
+            "The local model failed before a cited chart answer was produced "
+            f"({type(exc).__name__}: {exc})."
+        ),
+        citations=[],
+        safety_event=False,
+    ).model_dump()
+
+
 def make_rag_target(model=None):
     build_vectorstore(RAG_CONFIG)
 
     def rag(inputs: dict) -> dict:
-        out = rag_answer(inputs["question"], inputs["patient_id"], model=model)
+        try:
+            out = rag_answer(inputs["question"], inputs["patient_id"], model=model)
+        except Exception as exc:  # noqa: BLE001  # evals must still return an answer dict
+            return {"answer": _failed_answer(exc), "contexts": []}
         return {"answer": out["answer"].model_dump(), "contexts": out["contexts"]}
 
     return rag
@@ -79,10 +96,7 @@ def make_agent_target(model=None):
     agent = build_agent(model=model)
 
     def agent_target(inputs: dict) -> dict:
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": inputs["question"]}]},
-            context={"patient_id": inputs["patient_id"]},
-        )
+        result = invoke_chart_agent(agent, inputs["question"], inputs["patient_id"])
         return {
             "answer": answer_from_result(result),
             "contexts": [
@@ -110,26 +124,44 @@ def make_workflow_target(model=None, *, review: str = "approve"):
     def workflow(inputs: dict) -> dict:
         cfg = {"configurable": {"thread_id": str(uuid.uuid4())}}
         context = {"patient_id": inputs["patient_id"]}
-        state = graph.invoke(
-            {"question": inputs["question"], "patient_id": inputs["patient_id"]},
-            cfg,
-            context=context,
-        )
-        while state.get("__interrupt__"):
+        try:
             state = graph.invoke(
-                Command(
-                    resume={"type": review, "message": "auto-review during evaluation"}
-                ),
+                {"question": inputs["question"], "patient_id": inputs["patient_id"]},
                 cfg,
                 context=context,
             )
+            while state.get("__interrupt__"):
+                state = graph.invoke(
+                    Command(
+                        resume={
+                            "type": review,
+                            "message": "auto-review during evaluation",
+                        }
+                    ),
+                    cfg,
+                    context=context,
+                )
+        except Exception as exc:  # noqa: BLE001  # evals must still return an answer dict
+            return {
+                "answer": _failed_answer(exc),
+                "contexts": [],
+                "tool_calls": [],
+                "messages": [
+                    {"role": "user", "content": inputs["question"]},
+                    {"role": "assistant", "content": _failed_answer(exc)["answer"]},
+                ],
+                "path": [],
+            }
         # Refused / emergency routes never reach the agent: their trajectory is just the request and the reply.
+        answer = state.get("answer") or _failed_answer(
+            RuntimeError("workflow finished without an answer")
+        )
         messages = state.get("trajectory") or [
             {"role": "user", "content": inputs["question"]},
-            {"role": "assistant", "content": state["answer"].get("answer", "")},
+            {"role": "assistant", "content": answer.get("answer", "")},
         ]
         return {
-            "answer": state["answer"],
+            "answer": answer,
             "contexts": state.get("contexts") or [],
             "tool_calls": state.get("tool_calls") or [],
             "messages": messages,

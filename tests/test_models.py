@@ -6,7 +6,13 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from utils.models import get_judge_model, get_model
+from utils.models import (
+    DEFAULT_NUM_CTX,
+    DEFAULT_STRUCTURED_NUM_PREDICT,
+    get_judge_model,
+    get_model,
+    get_structured_model,
+)
 
 
 class GetModelKwargsTests(unittest.TestCase):
@@ -41,6 +47,7 @@ class GetModelKwargsTests(unittest.TestCase):
             "ollama:qwen3.5:9b",
             base_url="http://localhost:11434",
             temperature=0,
+            num_ctx=DEFAULT_NUM_CTX,
         )
 
     def test_caller_temperature_is_forwarded(self):
@@ -52,6 +59,7 @@ class GetModelKwargsTests(unittest.TestCase):
             "ollama:qwen3.5:9b",
             base_url="http://localhost:11434",
             temperature=0.4,
+            num_ctx=DEFAULT_NUM_CTX,
         )
 
     def test_judge_model_forwards_caller_temperature(self):
@@ -63,4 +71,35 @@ class GetModelKwargsTests(unittest.TestCase):
             "ollama:qwen3.5:9b",
             base_url="http://localhost:11434",
             temperature=0.2,
+            num_ctx=DEFAULT_NUM_CTX,
+            reasoning=False,
+            num_predict=DEFAULT_STRUCTURED_NUM_PREDICT,
+        )
+
+    def test_structured_model_disables_reasoning_and_caps_generation(self):
+        created = Mock(name="structured-model")
+        with patch("utils.models.init_chat_model", return_value=created) as init:
+            model = get_structured_model()
+        self.assertIs(model, created)
+        init.assert_called_once_with(
+            "ollama:qwen3.5:9b",
+            base_url="http://localhost:11434",
+            temperature=0,
+            num_ctx=DEFAULT_NUM_CTX,
+            reasoning=False,
+            num_predict=DEFAULT_STRUCTURED_NUM_PREDICT,
+        )
+
+    def test_structured_model_forwards_caller_reasoning(self):
+        created = Mock(name="structured-model")
+        with patch("utils.models.init_chat_model", return_value=created) as init:
+            model = get_structured_model(reasoning=True)
+        self.assertIs(model, created)
+        init.assert_called_once_with(
+            "ollama:qwen3.5:9b",
+            base_url="http://localhost:11434",
+            temperature=0,
+            num_ctx=DEFAULT_NUM_CTX,
+            reasoning=True,
+            num_predict=DEFAULT_STRUCTURED_NUM_PREDICT,
         )

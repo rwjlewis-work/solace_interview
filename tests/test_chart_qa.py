@@ -17,6 +17,7 @@ from unittest.mock import patch
 os.environ.setdefault("LANGSMITH_TRACING", "false")
 os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 from langgraph.checkpoint.memory import InMemorySaver
@@ -28,6 +29,9 @@ from chart_qa_graph import (
     ChartAnswer,
     Citation,
     Intent,
+    invoke_chart_agent,
+    invoke_structured,
+    recover_structured,
     _rag_answer_traced,
     build_rag_graph,
     build_workflow,
@@ -497,6 +501,96 @@ class RetrievalAfterSourceUpdateTests(unittest.TestCase):
             with patch("utils.retrieval.CHARTS_DIR", Path(tmp)):
                 after = _corpus_fingerprint()
         self.assertNotEqual(before, after)
+
+
+class StructuredOutputRecoveryTests(unittest.TestCase):
+    def test_recover_chart_answer_from_thinking_prefix(self):
+        raw = (
+            "<think>Need the documented dose.</think>\n"
+            '{"disposition":"answered","answer":"2.5 mg","citations":[],'
+            '"safety_event":false,"safety_event_summary":null}'
+        )
+        answer = recover_structured(ChartAnswer, raw)
+        self.assertIsInstance(answer, ChartAnswer)
+        self.assertEqual(answer.answer, "2.5 mg")
+
+    def test_invoke_structured_recovers_parser_output(self):
+        payload = (
+            "<think>route this</think>"
+            '{"intent":"chart_question","reason":"asks what the record says"}'
+        )
+
+        class BrokenStructured:
+            def invoke(self, msgs):
+                raise OutputParserException(
+                    f"Invalid json output: {payload}", llm_output=payload
+                )
+
+        class Model:
+            def with_structured_output(self, schema):
+                return BrokenStructured()
+
+        verdict = invoke_structured(
+            Model(), Intent, [{"role": "user", "content": "dose?"}]
+        )
+        self.assertEqual(verdict.intent, "chart_question")
+
+    def test_invoke_structured_reraises_when_no_json(self):
+        class BrokenStructured:
+            def invoke(self, msgs):
+                raise OutputParserException("Invalid json output: ", llm_output="")
+
+        class Model:
+            def with_structured_output(self, schema):
+                return BrokenStructured()
+
+        with self.assertRaises(OutputParserException):
+            invoke_structured(
+                Model(), ChartAnswer, [{"role": "user", "content": "dose?"}]
+            )
+
+
+class AgentInvokeRetryTests(unittest.TestCase):
+    def test_retries_ollama_xml_tool_call_error_then_succeeds(self):
+        calls = {"n": 0}
+        answer = ChartAnswer(
+            disposition="answered",
+            answer="ok",
+            citations=[],
+            safety_event=False,
+        )
+
+        class FlakyAgent:
+            def invoke(self, payload, context=None, config=None):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise RuntimeError(
+                        "XML syntax error on line 25: unexpected EOF (status code: -1)"
+                    )
+                return {"messages": [], "structured_response": answer}
+
+        result = invoke_chart_agent(FlakyAgent(), "dose?", "NH-1004")
+        self.assertEqual(calls["n"], 2)
+        self.assertIs(result["structured_response"], answer)
+
+    def test_exhausted_xml_retries_return_fallback_answer(self):
+        class BrokenAgent:
+            def invoke(self, payload, context=None, config=None):
+                raise RuntimeError(
+                    "XML syntax error on line 25: unexpected EOF (status code: -1)"
+                )
+
+        result = invoke_chart_agent(BrokenAgent(), "dose?", "NH-1004", attempts=2)
+        self.assertEqual(result["structured_response"].disposition, "not_in_record")
+        self.assertIn("incomplete tool call", result["structured_response"].answer)
+
+    def test_unrelated_agent_errors_are_not_swallowed(self):
+        class BrokenAgent:
+            def invoke(self, payload, context=None, config=None):
+                raise RuntimeError("connection refused")
+
+        with self.assertRaises(RuntimeError):
+            invoke_chart_agent(BrokenAgent(), "dose?", "NH-1004")
 
 
 if __name__ == "__main__":
