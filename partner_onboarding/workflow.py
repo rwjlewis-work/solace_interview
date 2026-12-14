@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Mapping
@@ -270,11 +271,42 @@ def _policy_sections(policy_dir: Path) -> list[dict[str, str]]:
     return sections
 
 
+def _policy_corpus_fingerprint(policy_dir: Path) -> str:
+    """Hash policy Markdown names and contents so an edit is visible without a process restart."""
+    hasher = hashlib.sha1()
+    paths = sorted(policy_dir.glob("*.md")) if policy_dir.exists() else []
+    hasher.update(str(len(paths)).encode())
+    for path in paths:
+        hasher.update(path.name.encode())
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:12]
+
+
+def invalidate_policy_cache(policy_dir: Path | None = None) -> None:
+    """Drop cached policy sections after a document edit.
+
+    Retrieval already re-reads files when the content fingerprint changes. Call this to
+    force a reload even if a caller wants to discard the in-memory parse immediately.
+    """
+    if policy_dir is None:
+        _POLICY_CORPUS_CACHE.clear()
+        return
+    prefix = str(policy_dir.resolve()) + "|"
+    for key in [cached for cached in _POLICY_CORPUS_CACHE if cached.startswith(prefix)]:
+        _POLICY_CORPUS_CACHE.pop(key, None)
+
+
 def _cached_policy_sections(policy_dir: Path) -> list[dict[str, str]]:
-    """Parse each policy directory once; later retrievals reuse the in-memory sections."""
-    key = str(policy_dir.resolve())
+    """Parse a policy directory once per content fingerprint; later retrievals reuse it."""
+    resolved = str(policy_dir.resolve())
+    key = f"{resolved}|{_policy_corpus_fingerprint(policy_dir)}"
     cached = _POLICY_CORPUS_CACHE.get(key)
     if cached is None:
+        prefix = resolved + "|"
+        for stale in [item for item in _POLICY_CORPUS_CACHE if item.startswith(prefix)]:
+            _POLICY_CORPUS_CACHE.pop(stale, None)
         cached = _policy_sections(policy_dir)
         _POLICY_CORPUS_CACHE[key] = cached
     return cached

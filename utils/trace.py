@@ -1,9 +1,10 @@
-"""Invoke an agent and print a clickable LangSmith trace link, optionally masking identifiers first.
+"""Invoke an agent and print a clickable LangSmith trace link, masking identifiers first.
 
-`ask(graph, question, patient_id=...)` returns the typed `ChartAnswer` (or the final text). With
-`mask=True` the question goes through `utils.phi.mask_text` BEFORE the run starts. Matched names,
-MRNs, and dates of birth are replaced before the model, tools, or trace inputs see them. This is
-demonstration-level identifier masking, not HIPAA-compliant de-identification.
+`ask(graph, question, patient_id=...)` returns the typed `ChartAnswer` (or the final text). The
+question goes through `utils.phi.mask_text` before the run starts, and always does so before
+LangSmith tracing opens a root run. Matched names, MRNs, and dates of birth are replaced before
+the model, tools, or trace inputs see them. This is demonstration-level identifier masking, not
+HIPAA-compliant de-identification.
 """
 
 from __future__ import annotations
@@ -59,10 +60,15 @@ def ask(
     *,
     patient_id: str | None = None,
     config: dict | None = None,
-    mask: bool = False,
+    mask: bool = True,
 ):
-    """Ask the chart assistant one question. Returns `ChartAnswer` when the graph has a response_format."""
-    if mask:
+    """Ask the chart assistant one question. Returns `ChartAnswer` when the graph has a response_format.
+
+    Masking is the default. When LangSmith tracing is on, the question is masked even if a caller
+    passes `mask=False`, so `invoke_traced` opens the root run on the masked question. Graph
+    `mask_phi` still runs after invoke and keeps the same demonstration-level policy inside the graph.
+    """
+    if mask or _tracing_on():
         from utils.phi import mask_text
 
         question, kinds = mask_text(question)

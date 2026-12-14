@@ -11,7 +11,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict, cast
 from unittest.mock import patch
 
 os.environ.setdefault("LANGSMITH_TRACING", "false")
@@ -403,6 +403,72 @@ class RagAnswerTraceTests(unittest.TestCase):
         self.assertIn("[NAME]", question)
         self.assertIn("[DOB]", question)
         self.assertIn("NH-1042", question)
+
+
+class AskTraceTests(unittest.TestCase):
+    def setUp(self):
+        self._saved_tracing = os.environ.get("LANGSMITH_TRACING")
+
+    def tearDown(self):
+        if self._saved_tracing is None:
+            os.environ.pop("LANGSMITH_TRACING", None)
+        else:
+            os.environ["LANGSMITH_TRACING"] = self._saved_tracing
+
+    def _ask_with_traced_root(self, *, mask: bool | None):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        from utils.trace import ask
+
+        seen: dict[str, object] = {}
+
+        class _Graph:
+            def invoke(self, inputs, config=None, context=None):
+                seen["inputs"] = inputs
+                seen["context"] = context
+                return {"messages": [AIMessage(content="ok")]}
+
+        @contextmanager
+        def _fake_tracing(*, project_name=None):
+            seen["traced"] = True
+            seen["project_name"] = project_name
+            yield SimpleNamespace(
+                get_run_url=lambda: (
+                    "https://smith.example/o/org/projects/p/"
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/r/"
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                )
+            )
+
+        os.environ["LANGSMITH_TRACING"] = "true"
+        with patch("utils.trace.tracing_v2_enabled", _fake_tracing):
+            if mask is None:
+                answer = ask(_Graph(), PHI_QUESTION, patient_id="NH-1042")
+            else:
+                answer = ask(_Graph(), PHI_QUESTION, patient_id="NH-1042", mask=mask)
+        return answer, seen
+
+    def _assert_root_input_is_masked(self, seen: dict[str, object]) -> None:
+        self.assertTrue(seen.get("traced"))
+        inputs = cast(dict[str, Any], seen["inputs"])
+        question = inputs["messages"][0]["content"]
+        self.assertNotIn("Ingersoll", question)
+        self.assertNotIn("11/02/1948", question)
+        self.assertIn("[NAME]", question)
+        self.assertIn("[DOB]", question)
+        self.assertIn("NH-1042", question)
+        self.assertEqual({"patient_id": "NH-1042"}, seen["context"])
+
+    def test_ask_default_masks_root_trace_input(self):
+        answer, seen = self._ask_with_traced_root(mask=None)
+        self.assertEqual("ok", answer)
+        self._assert_root_input_is_masked(seen)
+
+    def test_ask_masks_root_trace_input_even_when_mask_is_false(self):
+        answer, seen = self._ask_with_traced_root(mask=False)
+        self.assertEqual("ok", answer)
+        self._assert_root_input_is_masked(seen)
 
 
 class RetrievalAfterSourceUpdateTests(unittest.TestCase):

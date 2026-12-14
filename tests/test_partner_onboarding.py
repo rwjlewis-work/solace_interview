@@ -173,6 +173,54 @@ class PolicyTests(unittest.TestCase):
         self.assertIs(first, second)
         self.assertTrue(first)
 
+    def test_policy_edit_is_visible_without_process_restart(self):
+        from partner_onboarding.workflow import (
+            _cached_policy_sections,
+            invalidate_policy_cache,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            policy_dir = Path(tmp)
+            path = policy_dir / "demo_policy.md"
+            original = (
+                "# Demo policy\n\n## Rule\nUse token coagulorxx in onboarding review.\n"
+            )
+            updated = (
+                "# Demo policy\n\n## Rule\nUse token thrombelix in onboarding review.\n"
+            )
+            self.assertEqual(len(original), len(updated))
+            path.write_text(original, encoding="utf-8")
+            first = _cached_policy_sections(policy_dir)
+            self.assertTrue(any("coagulorxx" in section["text"] for section in first))
+            before = retrieve_policies(
+                [{"code": "DEMO", "field": "token", "message": "coagulorxx"}],
+                policy_dir=policy_dir,
+            )
+            self.assertTrue(any("coagulorxx" in match["text"] for match in before))
+
+            before_stat = path.stat()
+            path.write_text(updated, encoding="utf-8")
+            os.utime(path, ns=(before_stat.st_atime_ns, before_stat.st_mtime_ns))
+            after_stat = path.stat()
+            self.assertEqual(before_stat.st_size, after_stat.st_size)
+            self.assertEqual(before_stat.st_mtime_ns, after_stat.st_mtime_ns)
+
+            second = _cached_policy_sections(policy_dir)
+            self.assertIsNot(first, second)
+            self.assertTrue(any("thrombelix" in section["text"] for section in second))
+            self.assertFalse(any("coagulorxx" in section["text"] for section in second))
+            after = retrieve_policies(
+                [{"code": "DEMO", "field": "token", "message": "thrombelix"}],
+                policy_dir=policy_dir,
+            )
+            self.assertTrue(any("thrombelix" in match["text"] for match in after))
+            self.assertFalse(any("coagulorxx" in match["text"] for match in after))
+
+            invalidate_policy_cache(policy_dir)
+            third = _cached_policy_sections(policy_dir)
+            self.assertIsNot(second, third)
+            self.assertEqual(second, third)
+
     def test_zero_overlap_returns_explicit_no_relevant_policy(self):
         matches = retrieve_policies(
             [

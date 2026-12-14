@@ -16,6 +16,8 @@ model, and fingerprint of the retrievable chart files). Editing a chart without 
 chunk count still produces a new collection instead of reusing stale vectors. After the current
 collection is built successfully, obsolete `chart-*` collections from earlier fingerprints are
 deleted. Force a rebuild with `build_vectorstore(..., rebuild=True)` or by deleting `.chroma/`.
+A rebuild indexes a replacement collection and switches to it only after indexing succeeds, so an
+in-flight query can still search the previous collection.
 If a chart file is replaced while keeping the same size and timestamp, call
 `invalidate_corpus_cache()` or rebuild so the fingerprint cache re-reads file contents.
 If Chroma can't be imported or started, it falls back to LangChain's `InMemoryVectorStore`
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import json
 import os
 import re
 import threading
@@ -219,6 +222,10 @@ _BUILD_LOCK = (
     threading.Lock()
 )  # agents call tools in parallel threads; build/open each index exactly once
 _FP_CACHE: dict[str, str] = {}  # cheap file-stat key -> content fingerprint
+_LIVE_COLLECTIONS: dict[str, str] = {}  # logical collection key -> live physical name
+_PREVIOUS_COLLECTIONS: dict[str, str] = {}  # logical key -> previous physical name
+_LIVE_MAP_DIR: Path | None = None
+_REBUILD_MARK = "--rebuild-"
 
 
 def _retrievable_chart_paths() -> list:
@@ -271,8 +278,13 @@ def invalidate_corpus_cache() -> None:
     stale vector collection. Call this, or `build_vectorstore(..., rebuild=True)`, after
     such a replacement.
     """
-    _FP_CACHE.clear()
+    _invalidate_fingerprint_cache()
     _STORES.clear()
+
+
+def _invalidate_fingerprint_cache() -> None:
+    """Re-read chart identity without dropping the live in-process stores."""
+    _FP_CACHE.clear()
     load_documents.cache_clear()
 
 
@@ -372,14 +384,94 @@ def _collection_name(config: RetrievalConfig) -> str:
     return f"chart-{config.chunk_key()}-{digest}"
 
 
+def _live_map_path() -> Path:
+    return CHROMA_DIR / "live_collections.json"
+
+
+def _hydrate_live_maps() -> None:
+    """Load the persisted live/previous collection names for the current `.chroma/` directory."""
+    global _LIVE_MAP_DIR
+    if _LIVE_MAP_DIR == CHROMA_DIR:
+        return
+    _LIVE_COLLECTIONS.clear()
+    _PREVIOUS_COLLECTIONS.clear()
+    _LIVE_MAP_DIR = CHROMA_DIR
+    path = _live_map_path()
+    if not path.exists():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(payload, dict):
+        return
+    live = payload.get("live", payload)
+    previous = payload.get("previous", {})
+    if isinstance(live, dict):
+        _LIVE_COLLECTIONS.update(
+            {str(key): str(value) for key, value in live.items() if value}
+        )
+    if isinstance(previous, dict):
+        _PREVIOUS_COLLECTIONS.update(
+            {str(key): str(value) for key, value in previous.items() if value}
+        )
+
+
+def _save_live_maps() -> None:
+    CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    path = _live_map_path()
+    tmp = path.with_suffix(".json.tmp")
+    payload = {
+        "live": dict(sorted(_LIVE_COLLECTIONS.items())),
+        "previous": dict(sorted(_PREVIOUS_COLLECTIONS.items())),
+    }
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def _physical_collection_name(logical_key: str) -> str:
+    _hydrate_live_maps()
+    return _LIVE_COLLECTIONS.get(logical_key, logical_key)
+
+
+def _rebuild_generation(name: str) -> int:
+    if _REBUILD_MARK not in name:
+        return 0
+    suffix = name.rsplit(_REBUILD_MARK, 1)[-1]
+    return int(suffix) if suffix.isdigit() else 0
+
+
+def _next_rebuild_collection_name(logical_key: str) -> str:
+    current = _physical_collection_name(logical_key)
+    previous = _PREVIOUS_COLLECTIONS.get(logical_key, "")
+    generation = max(_rebuild_generation(current), _rebuild_generation(previous), 0) + 1
+    return f"{logical_key}{_REBUILD_MARK}{generation}"
+
+
+def _publish_live_collection(logical_key: str, physical_name: str) -> None:
+    _hydrate_live_maps()
+    previous = _physical_collection_name(logical_key)
+    if previous != physical_name:
+        _PREVIOUS_COLLECTIONS[logical_key] = previous
+    _LIVE_COLLECTIONS[logical_key] = physical_name
+    _save_live_maps()
+
+
 def _retained_collection_names(config: RetrievalConfig, current_key: str) -> set[str]:
     """Collections that belong to the current corpus fingerprint.
 
     Keep the collection just built, plus the current-fingerprint collection for every named
-    config. Custom configs stay only while they are the collection being built.
+    config. Custom configs stay only while they are the collection being built. The previous
+    physical collection for a rebuilt key stays until a later rebuild replaces that generation.
     """
-    names = {current_key}
+    _hydrate_live_maps()
+    names = {current_key, _physical_collection_name(current_key)}
     names.update(_collection_name(cfg) for cfg in CONFIGS.values())
+    names.update(_LIVE_COLLECTIONS.values())
+    names.update(_PREVIOUS_COLLECTIONS.values())
+    previous = _PREVIOUS_COLLECTIONS.get(current_key)
+    if previous:
+        names.add(previous)
     return names
 
 
@@ -434,13 +526,15 @@ def build_vectorstore(
     After the current collection is confirmed, obsolete persistent `chart-*` collections from
     earlier fingerprints are deleted.
 
-    Pass `rebuild=True` to drop and re-index the current collection (same sources, same config).
-    Rebuild also calls `invalidate_corpus_cache()` so a timestamp-preserving file replacement
-    is re-hashed before the collection name is chosen. Delete `.chroma/` to drop all persisted
-    indexes. Thread-safe and process-safe for a shared `.chroma/` directory.
+    Pass `rebuild=True` to re-index the current collection (same sources, same config).
+    Rebuild re-hashes chart files first so a timestamp-preserving file replacement is seen
+    before the collection name is chosen. The live collection stays searchable until the
+    replacement index is complete; then the process cache switches to the new collection.
+    Delete `.chroma/` to drop all persisted indexes. Thread-safe and process-safe for a
+    shared `.chroma/` directory.
     """
     if rebuild:
-        invalidate_corpus_cache()
+        _invalidate_fingerprint_cache()
     key = _collection_name(config)
     if key in _STORES and not rebuild:
         return _STORES[key]
@@ -448,10 +542,16 @@ def build_vectorstore(
         if key in _STORES and not rebuild:
             return _STORES[key]
         prefix = f"chart-{config.chunk_key()}-"
-        for stale_key in [k for k in _STORES if k.startswith(prefix) and k != key]:
-            _STORES.pop(stale_key, None)
+        if not rebuild:
+            for stale_key in [k for k in _STORES if k.startswith(prefix) and k != key]:
+                _STORES.pop(stale_key, None)
         with _chroma_build_lock():
-            return _build_vectorstore(config, key, rebuild=rebuild, verbose=verbose)
+            store = _build_vectorstore(config, key, rebuild=rebuild, verbose=verbose)
+        if rebuild:
+            for stale_key in [k for k in _STORES if k.startswith(prefix) and k != key]:
+                _STORES.pop(stale_key, None)
+            _STORES[key] = store
+        return store
 
 
 def _build_vectorstore(
@@ -462,37 +562,83 @@ def _build_vectorstore(
     chunks = chunk_corpus(config)
     ids = [f"{c.metadata['doc_id']}::{c.metadata['chunk']}" for c in chunks]
     store = None
+    chroma_cls = None
     if os.getenv("LABS_VECTORSTORE", "chroma").lower() == "chroma":
         try:
             from langchain_chroma import Chroma
 
-            store = Chroma(
-                collection_name=key,
-                embedding_function=embeddings,
-                persist_directory=str(CHROMA_DIR),
-                collection_metadata={"hnsw:space": "cosine"},
-            )
-            if rebuild:
-                store.reset_collection()
-            existing = store._collection.count()
-            if existing != len(chunks):
-                if existing:
+            chroma_cls = Chroma
+
+            def _open(collection_name: str):
+                return Chroma(
+                    collection_name=collection_name,
+                    embedding_function=embeddings,
+                    persist_directory=str(CHROMA_DIR),
+                    collection_metadata={"hnsw:space": "cosine"},
+                )
+
+            live_name = _physical_collection_name(key)
+            live_store = _open(live_name)
+            live_count = live_store._collection.count()
+            if rebuild and live_count:
+                staging_name = _next_rebuild_collection_name(key)
+                store = _open(staging_name)
+                if store._collection.count():
                     store.reset_collection()
                 for i in range(0, len(chunks), 128):
                     store.add_documents(chunks[i : i + 128], ids=ids[i : i + 128])
+                if store._collection.count() != len(chunks):
+                    raise RuntimeError(
+                        f"Chroma rebuild indexed {store._collection.count()} of {len(chunks)} chunks"
+                    )
+                _publish_live_collection(key, staging_name)
                 if verbose:
-                    print(f"Chroma: indexed {len(chunks)} chunks → .chroma/{key}")
-            elif verbose:
-                print(f"Chroma: reusing {existing} chunks from .chroma/{key}")
+                    print(
+                        f"Chroma: indexed {len(chunks)} chunks → .chroma/{staging_name}"
+                    )
+            else:
+                store = live_store
+                if rebuild:
+                    store.reset_collection()
+                existing = store._collection.count()
+                if existing != len(chunks):
+                    if existing:
+                        store.reset_collection()
+                    for i in range(0, len(chunks), 128):
+                        store.add_documents(chunks[i : i + 128], ids=ids[i : i + 128])
+                    if verbose:
+                        print(
+                            f"Chroma: indexed {len(chunks)} chunks → .chroma/{live_name}"
+                        )
+                elif verbose:
+                    print(f"Chroma: reusing {existing} chunks from .chroma/{live_name}")
             if store._collection.count() == len(chunks):
                 _prune_obsolete_chroma_collections(
                     store, _retained_collection_names(config, key)
                 )
         except Exception as exc:  # noqa: BLE001  # any Chroma problem → fall back, keep the lab running
-            warnings.warn(
-                f"Chroma unavailable ({type(exc).__name__}: {exc}); using InMemoryVectorStore."
-            )
             store = None
+            if rebuild and chroma_cls is not None:
+                try:
+                    restored = chroma_cls(
+                        collection_name=_physical_collection_name(key),
+                        embedding_function=embeddings,
+                        persist_directory=str(CHROMA_DIR),
+                        collection_metadata={"hnsw:space": "cosine"},
+                    )
+                    if restored._collection.count() == len(chunks):
+                        store = restored
+                except Exception:  # noqa: BLE001  # keep the original fallback path
+                    store = None
+            if store is None and rebuild and key in _STORES:
+                warnings.warn(
+                    f"Chroma rebuild failed ({type(exc).__name__}: {exc}); keeping the previous collection."
+                )
+                return _STORES[key]
+            if store is None:
+                warnings.warn(
+                    f"Chroma unavailable ({type(exc).__name__}: {exc}); using InMemoryVectorStore."
+                )
     if store is None:
         from langchain_core.vectorstores import InMemoryVectorStore
 
