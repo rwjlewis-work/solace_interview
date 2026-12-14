@@ -87,6 +87,21 @@ class CitationValidityTests(unittest.TestCase):
         )
         self.assertTrue(exact["score"], exact["comment"])
 
+        em_dash = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "header",
+                        "quote": "Reconciled Medication List — Walter Ingersoll",
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertTrue(em_dash["score"], em_dash["comment"])
+
         approx_only = citation_validity(
             INPUTS,
             _outputs(

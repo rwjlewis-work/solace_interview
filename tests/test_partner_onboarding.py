@@ -99,6 +99,46 @@ class ValidationTests(unittest.TestCase):
             {x["code"] for x in validate_payload(payload)["findings"]},
         )
 
+    def test_calendar_date_and_offset_timestamp_are_accepted(self):
+        payload = sample("partner_payload_valid.json")
+        for value in ("2026-12-01", "2026-12-01T09:30:00+00:00"):
+            with self.subTest(value=value):
+                payload["effectiveDateTime"] = value
+                self.assertTrue(validate_payload(payload)["valid"])
+
+    def test_non_extended_iso_datetimes_are_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        for value in (
+            "20261201",
+            "2026-W49-1",
+            "2026-335",
+            "2026-12-01 09:30:00",
+            "2026-02-30",
+        ):
+            with self.subTest(value=value):
+                payload["effectiveDateTime"] = value
+                self.assertIn(
+                    "DATETIME_INVALID",
+                    {x["code"] for x in validate_payload(payload)["findings"]},
+                )
+
+    def test_invalid_subject_references_are_rejected(self):
+        payload = sample("partner_payload_valid.json")
+        for reference in (
+            "not-a-patient-ref",
+            "Patient/../../etc/passwd",
+            "Patient/",
+            "https://example.test/Patient/SYNTH-001",
+        ):
+            with self.subTest(reference=reference):
+                payload["subject"] = {"reference": reference}
+                result = validate_payload(payload)
+                self.assertFalse(result["valid"])
+                self.assertIn(
+                    "REFERENCE_INVALID",
+                    {x["code"] for x in result["findings"]},
+                )
+
     def test_integer_coding_system_or_code_is_rejected(self):
         payload = sample("partner_payload_valid.json")
         payload["code"] = {"coding": [{"system": 123, "code": 456}]}

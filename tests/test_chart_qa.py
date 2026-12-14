@@ -326,6 +326,17 @@ class SafetyEventWorkflowTests(unittest.TestCase):
         self.assertEqual("file_safety_event", payload["action"])
         self.assertEqual("NH-1004", payload["patient_id"])
 
+    def test_checkpointer_resumes_human_review(self):
+        graph, config, paused = self._paused("safety-resume-contract")
+        self.assertTrue(paused.get("__interrupt__"))
+        self.assertEqual(
+            "file_safety_event", paused["__interrupt__"][0].value["action"]
+        )
+        done = graph.invoke(Command(resume={"type": "approve"}), config)
+        self.assertFalse(done.get("__interrupt__"))
+        self.assertIn("human_review", done["path"])
+        self.assertIn("file_event", done["path"])
+
     def test_approve_files_in_memory_event(self):
         graph, config, paused = self._paused("safety-approve")
         self.assertTrue(paused.get("__interrupt__"))

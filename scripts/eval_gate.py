@@ -25,7 +25,9 @@ def main() -> int:
 
     thresholds = {
         k: v
-        for k, v in json.loads((ROOT / "evals" / "thresholds.json").read_text()).items()
+        for k, v in json.loads(
+            (ROOT / "evals" / "thresholds.json").read_text(encoding="utf-8")
+        ).items()
         if not k.startswith("_")
     }
     reps = int(sys.argv[sys.argv.index("--reps") + 1]) if "--reps" in sys.argv else 1

@@ -32,6 +32,12 @@ class OnboardingState(TypedDict, total=False):
 VALIDATOR_VERSION = "demo-contract-v2"
 SUPPORTED_RESOURCE_TYPES = ("Observation", "Condition", "Encounter")
 TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_-]+", re.I)
+# Extended ISO 8601 only: calendar date, or date-time with T and optional zone.
+_ISO8601_EXTENDED = re.compile(
+    r"^\d{4}-\d{2}-\d{2}"
+    r"(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?$"
+)
+_SUBJECT_REFERENCE = re.compile(r"^Patient/[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def _term_hits(counts: Counter, term: str) -> int:
@@ -54,13 +60,13 @@ NonEmptyStr = Annotated[str, AfterValidator(_nonempty_str)]
 
 
 def _parse_iso8601_timestamp(value: str) -> str:
-    """Parse the entire value as ISO 8601 (date or date-time), including Z timestamps."""
+    """Accept a complete extended ISO 8601 date or timestamp, including Z offsets."""
     text = value.strip()
-    if not text:
+    if not text or _ISO8601_EXTENDED.fullmatch(text) is None:
         raise ValueError(
             "effectiveDateTime must be a complete ISO 8601 date or timestamp"
         )
-    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
         datetime.fromisoformat(normalized)
     except ValueError as exc:
@@ -70,9 +76,17 @@ def _parse_iso8601_timestamp(value: str) -> str:
     return text
 
 
+def _parse_subject_reference(value: str) -> str:
+    """Require a Patient/<id> reference with a safe identifier token."""
+    text = _nonempty_str(value)
+    if _SUBJECT_REFERENCE.fullmatch(text) is None:
+        raise ValueError("subject.reference must be Patient/<id>")
+    return text
+
+
 class SubjectV2(BaseModel):
     model_config = ConfigDict(extra="allow", strict=True)
-    reference: NonEmptyStr
+    reference: Annotated[str, AfterValidator(_parse_subject_reference)]
 
 
 class CodingV2(BaseModel):
@@ -164,7 +178,7 @@ def _map_validation_error(err: Mapping[str, Any]) -> dict[str, str]:
         return {
             "code": "REFERENCE_INVALID",
             "field": field,
-            "message": "subject.reference must be a non-empty string.",
+            "message": "subject.reference must be Patient/<id>.",
         }
     if head == "code":
         if etype == "missing" and loc == ("code",):

@@ -274,7 +274,7 @@ def system_prompt(config: RetrievalConfig = BASELINE, extra: str = "") -> str:
         name = scoped(PROMPT_BASENAME)
     except RuntimeError:
         name = PROMPT_BASENAME
-    prompt = get_prompt(name, fallback=PROMPT_PATH.read_text().strip())
+    prompt = get_prompt(name, fallback=PROMPT_PATH.read_text(encoding="utf-8").strip())
     if config.date_aware:
         prompt += "\n" + DATE_AWARE_RULES
     return prompt + (("\n\n" + extra.strip()) if extra else "")

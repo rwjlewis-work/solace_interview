@@ -108,7 +108,7 @@ class PromptHubOptInTests(unittest.TestCase):
             prompt = system_prompt()
         self.assertFalse(prompt_hub_enabled())
         self.assertEqual("local fallback", text)
-        self.assertEqual(PROMPT_PATH.read_text().strip(), prompt)
+        self.assertEqual(PROMPT_PATH.read_text(encoding="utf-8").strip(), prompt)
         client_cls.assert_not_called()
 
     def test_opt_in_pulls_once_and_reuses_the_cached_prompt(self):

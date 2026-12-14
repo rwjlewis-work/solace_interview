@@ -21,7 +21,7 @@ in-flight query can still search the previous collection.
 If a chart file is replaced while keeping the same size and timestamp, call
 `invalidate_corpus_cache()` or rebuild so the fingerprint cache re-reads file contents.
 If Chroma can't be imported or started, it falls back to LangChain's `InMemoryVectorStore`
-automatically, so the lab still runs.
+automatically, so the lab still runs. That fallback is not cached, so a later call retries Chroma.
 """
 
 from __future__ import annotations
@@ -550,7 +550,8 @@ def build_vectorstore(
         if rebuild:
             for stale_key in [k for k in _STORES if k.startswith(prefix) and k != key]:
                 _STORES.pop(stale_key, None)
-            _STORES[key] = store
+            if type(store).__name__ == "Chroma":
+                _STORES[key] = store
         return store
 
 
@@ -646,7 +647,8 @@ def _build_vectorstore(
         store.add_documents(chunks, ids=ids)
         if verbose:
             print(f"InMemoryVectorStore: indexed {len(chunks)} chunks")
-    _STORES[key] = store
+    if type(store).__name__ == "Chroma":
+        _STORES[key] = store
     return store
 
 

@@ -155,6 +155,50 @@ class CollectionRetentionTests(unittest.TestCase):
                             build_vectorstore(BASELINE, verbose=False)
         self.assertFalse(pruned["called"])
 
+    def test_inmemory_fallback_is_not_cached_across_builds(self):
+        _STORES.clear()
+        memory_store = type(
+            "Memory", (), {"add_documents": lambda self, *a, **k: None}
+        )()
+
+        class Chroma:
+            def __init__(self, *args, **kwargs):
+                self._collection = type("Collection", (), {"count": lambda self: 0})()
+
+            def add_documents(self, *args, **kwargs):
+                return None
+
+            def reset_collection(self):
+                return None
+
+        chroma_store = Chroma()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("chroma down")
+
+        fake_down = types.ModuleType("langchain_chroma")
+        fake_down.Chroma = boom
+        with patch.dict(sys.modules, {"langchain_chroma": fake_down}):
+            with patch("utils.retrieval.get_embeddings", return_value=object()):
+                with patch("utils.retrieval.chunk_corpus", return_value=[]):
+                    with patch(
+                        "langchain_core.vectorstores.InMemoryVectorStore",
+                        return_value=memory_store,
+                    ):
+                        first = build_vectorstore(BASELINE, verbose=False)
+        self.assertIs(first, memory_store)
+        self.assertEqual({}, _STORES)
+
+        fake_up = types.ModuleType("langchain_chroma")
+        fake_up.Chroma = lambda *args, **kwargs: chroma_store
+        with patch.dict(sys.modules, {"langchain_chroma": fake_up}):
+            with patch("utils.retrieval.get_embeddings", return_value=object()):
+                with patch("utils.retrieval.chunk_corpus", return_value=[]):
+                    with patch("utils.retrieval._prune_obsolete_chroma_collections"):
+                        second = build_vectorstore(BASELINE, verbose=False)
+        self.assertIs(second, chroma_store)
+        self.assertIs(_STORES[_collection_name(BASELINE)], chroma_store)
+
 
 class _FakeChromaClient:
     def __init__(self, collections: dict[str, list[Document]]):

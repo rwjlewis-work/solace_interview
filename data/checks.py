@@ -141,7 +141,7 @@ def check_fhir() -> None:
     for pid in sorted(PATIENTS):
         path = DATA / "fhir" / f"{pid}.json"
         try:
-            rec = json.loads(path.read_text())
+            rec = json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{path.name}: {exc}")
             continue
@@ -162,7 +162,9 @@ def check_fhir() -> None:
 def check_dataset() -> None:
     from utils.corpus import documents_by_id
 
-    raw = json.loads((ROOT / "evals" / "dataset_chart_qa.json").read_text())
+    raw = json.loads(
+        (ROOT / "evals" / "dataset_chart_qa.json").read_text(encoding="utf-8")
+    )
     if "SYNTHETIC" not in raw.get("_note", "").upper():
         errors.append("dataset_chart_qa.json missing synthetic _note")
     ex = raw["examples"]
@@ -242,11 +244,11 @@ def check_synthetic_only() -> None:
     drug_re = re.compile(r"\b(" + "|".join(REAL_DRUGS) + r")\b", re.IGNORECASE)
     formulary = {
         k
-        for k in json.loads((DATA / "formulary.json").read_text())
+        for k in json.loads((DATA / "formulary.json").read_text(encoding="utf-8"))
         if not k.startswith("_")
     }
     for p in _scan_files():
-        text = p.read_text(errors="ignore")
+        text = p.read_text(encoding="utf-8", errors="ignore")
         rel = p.relative_to(ROOT)
         if p.name != "checks.py":
             for m in set(drug_re.findall(text)):
@@ -266,7 +268,11 @@ def check_synthetic_only() -> None:
                     errors.append(f"{rel}: {label} {m!r}")
     # every capitalized drug-looking token in med lists must be in the fictional formulary
     for p in (DATA / "charts").rglob("*medication-list.md"):
-        for brand in re.findall(r"^\|\s*([A-Z][a-z]+)\s*\(", p.read_text(), flags=re.M):
+        for brand in re.findall(
+            r"^\|\s*([A-Z][a-z]+)\s*\(",
+            p.read_text(encoding="utf-8"),
+            flags=re.M,
+        ):
             if brand.lower() not in formulary:
                 errors.append(
                     f"{p.name}: medication {brand!r} not in fictional formulary"
@@ -303,7 +309,7 @@ def check_graph_contract() -> None:
     ):
         if not hasattr(g, attr):
             errors.append(f"chart_qa_graph missing {attr}")
-    cfg = json.loads((ROOT / "langgraph.json").read_text())["graphs"]
+    cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))["graphs"]
     want = {
         "chart_qa_rag": "./chart_qa_graph.py:rag_graph",
         "chart_qa_agent": "./chart_qa_graph.py:agent_graph",
@@ -340,7 +346,7 @@ def check_graph_contract() -> None:
         p = ctx_dir / rel
         if not p.exists():
             errors.append(f"agent_context/{rel} is missing")
-        elif "SYNTHETIC" not in p.read_text():
+        elif "SYNTHETIC" not in p.read_text(encoding="utf-8"):
             errors.append(f"agent_context/{rel} lacks a synthetic notice")
     out = g.lookup_structured_record.invoke(
         {

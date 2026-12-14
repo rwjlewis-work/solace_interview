@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 THRESHOLDS = {
     key: value
     for key, value in json.loads(
-        (ROOT / "evals" / "thresholds.json").read_text()
+        (ROOT / "evals" / "thresholds.json").read_text(encoding="utf-8")
     ).items()
     if not key.startswith("_")
 }

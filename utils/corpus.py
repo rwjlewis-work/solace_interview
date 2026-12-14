@@ -107,7 +107,7 @@ def _require_chart_identity(path: Path, doc_id: str, patient_id: str) -> None:
 
 
 def parse_doc(path: Path) -> ChartDoc:
-    raw = path.read_text()
+    raw = path.read_text(encoding="utf-8")
     m = _FRONT_MATTER.match(raw)
     if not m:
         raise ValueError(f"{path} has no front matter")
@@ -152,7 +152,7 @@ def patient_ids() -> list[str]:
 
 @lru_cache(maxsize=1)
 def roster() -> dict:
-    data = json.loads((DATA_DIR / "patients.json").read_text())
+    data = json.loads((DATA_DIR / "patients.json").read_text(encoding="utf-8"))
     return {k: v for k, v in data.items() if not k.startswith("_")}
 
 
@@ -230,7 +230,7 @@ def load_fhir(patient_id: str) -> dict:
             raise KeyError(f"No structured record for {pid!r}") from exc
         signature = _fhir_signature(before)
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
         except FileNotFoundError as exc:
             with _FHIR_CACHE_LOCK:
                 _FHIR_CACHE.pop(pid, None)
@@ -268,4 +268,24 @@ load_fhir.cache_clear = _clear_fhir_cache  # type: ignore[attr-defined]
 
 
 def load_policy(name: str) -> str:
-    return (POLICIES_DIR / name).read_text()
+    """Read one Markdown policy from `POLICIES_DIR`.
+
+    `name` must be a single filename. Parent references, separators, and absolute
+    paths are rejected so a caller cannot read files outside the policy directory.
+    """
+    if not isinstance(name, str):
+        raise ValueError("Policy name must be a single filename.")
+    filename = name.strip()
+    if (
+        not filename
+        or filename in {".", ".."}
+        or Path(filename).name != filename
+        or "/" in filename
+        or "\\" in filename
+    ):
+        raise ValueError("Policy name must be a single filename.")
+    root = POLICIES_DIR.resolve()
+    path = (root / filename).resolve()
+    if path.parent != root or not path.is_file():
+        raise ValueError(f"Unknown policy file {filename!r}.")
+    return path.read_text(encoding="utf-8")

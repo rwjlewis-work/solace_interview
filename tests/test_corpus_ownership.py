@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from utils.corpus import CHARTS_DIR, load_documents, load_fhir, parse_doc
+from utils.corpus import CHARTS_DIR, load_documents, load_fhir, load_policy, parse_doc
 
 
 def _chart_markdown(*, doc_id: str, patient_id: str) -> str:
@@ -31,6 +31,10 @@ class ChartOwnershipTests(unittest.TestCase):
         doc = parse_doc(path)
         self.assertEqual("NH-1042-01-medication-list", doc.doc_id)
         self.assertEqual("NH-1042", doc.patient_id)
+        source = path.read_text(encoding="utf-8")
+        self.assertIn("—", source)
+        self.assertIn("—", doc.body)
+        self.assertNotIn("â€”", doc.body)
 
     def test_load_documents_accepts_current_corpus(self):
         docs = load_documents()
@@ -123,6 +127,16 @@ class FhirOwnershipTests(unittest.TestCase):
             with patch("utils.corpus.FHIR_DIR", fhir_dir):
                 with self.assertRaises(ValueError):
                     load_fhir("NH-1042")
+
+
+class PolicyPathTests(unittest.TestCase):
+    def test_load_policy_reads_a_confined_filename(self):
+        text = load_policy("clinical_decision_refusal_policy.md")
+        self.assertIn("Clinical Decision Refusal Policy", text)
+
+    def test_load_policy_rejects_parent_path(self):
+        with self.assertRaises(ValueError):
+            load_policy("../patients.json")
 
 
 if __name__ == "__main__":

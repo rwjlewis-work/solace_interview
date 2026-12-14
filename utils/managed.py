@@ -28,7 +28,7 @@ def hub_repo() -> str:
 def local_agent_context() -> dict[str, str]:
     """`agent_context/` as {"AGENTS.md": ..., "skills/<name>/SKILL.md": ...}."""
     return {
-        p.relative_to(AGENT_CONTEXT_DIR).as_posix(): p.read_text()
+        p.relative_to(AGENT_CONTEXT_DIR).as_posix(): p.read_text(encoding="utf-8")
         for p in sorted(AGENT_CONTEXT_DIR.rglob("*"))
         if p.is_file()
     }

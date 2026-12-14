@@ -41,7 +41,7 @@ def expected_routes(example: dict) -> list[str]:
 
 def load_examples() -> list[dict]:
     """Committed examples as LangSmith example dicts (inputs / outputs / metadata / split)."""
-    raw = json.loads(DATASET_PATH.read_text())["examples"]
+    raw = json.loads(DATASET_PATH.read_text(encoding="utf-8"))["examples"]
     out = []
     for e in raw:
         meta = {"category": e["category"], "failure_mode": e.get("failure_mode")}

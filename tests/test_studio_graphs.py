@@ -85,6 +85,11 @@ class StudioGraphSmokeTests(unittest.TestCase):
             model=SmokeChatModel(), checkpointer=InMemorySaver()
         )
 
+    def test_studio_exports_have_no_custom_checkpointer(self):
+        graphs = compile_studio_graphs(model=SmokeChatModel())
+        self.assertIsNone(graphs["workflow_graph"].checkpointer)
+        self.assertIsNone(graphs["deep_graph"].checkpointer)
+
     def test_langgraph_json_exports_match_compiled_graphs(self):
         cfg = json.loads((ROOT / "langgraph.json").read_text(encoding="utf-8"))[
             "graphs"
