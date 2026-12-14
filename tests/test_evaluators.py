@@ -133,6 +133,101 @@ class CitationValidityTests(unittest.TestCase):
         )
         self.assertEqual(1.0, overlap["score"])
 
+    def test_masked_header_quote_from_retrieved_passage_is_accepted(self):
+        """The model sees mask_text() output, so a copied [NAME] header quote is valid."""
+        masked = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "header",
+                        "quote": "Reconciled Medication List — [NAME] (NH-1042)",
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertTrue(masked["score"], masked["comment"])
+
+        unmasked = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "header",
+                        "quote": "Reconciled Medication List — Walter Ingersoll (NH-1042)",
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertTrue(unmasked["score"], unmasked["comment"])
+
+        invented = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "NH-1042-01-medication-list",
+                        "section": "header",
+                        "quote": "Reconciled Medication List — [NAME] (NH-9999)",
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertFalse(invented["score"])
+        self.assertIn("quote not found", invented["comment"])
+
+    def test_structured_quote_may_match_masked_resource_text(self):
+        masked = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "fhir/NH-1042.json",
+                        "section": "NH-1042",
+                        "quote": '"name": "[NAME]"',
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertTrue(masked["score"], masked["comment"])
+
+        unmasked = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "fhir/NH-1042.json",
+                        "section": "NH-1042",
+                        "quote": "Walter Ingersoll",
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertTrue(unmasked["score"], unmasked["comment"])
+
+        invented = citation_validity(
+            INPUTS,
+            _outputs(
+                [
+                    {
+                        "doc_id": "fhir/NH-1042.json",
+                        "section": "NH-1042",
+                        "quote": '"name": "[NAME] extra invented"',
+                    }
+                ]
+            ),
+            REF,
+        )
+        self.assertFalse(invented["score"])
+        self.assertIn("quote not found", invented["comment"])
+
     def test_markdown_quote_must_be_in_the_cited_section(self):
         wrong_section = citation_validity(
             INPUTS,
