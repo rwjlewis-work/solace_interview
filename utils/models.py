@@ -69,10 +69,10 @@ def ollama_base_url() -> str:
 
 
 def get_model(spec: str | None = None, **kwargs):
+    kwargs.setdefault("temperature", 0)
     return init_chat_model(
         _local_spec(spec or model_id(), "model"),
         base_url=ollama_base_url(),
-        temperature=0,
         **kwargs,
     )
 

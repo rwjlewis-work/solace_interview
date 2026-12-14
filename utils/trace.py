@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import os
 import re
+from typing import cast
 
 from langchain_core.tracers.context import tracing_v2_enabled
+from langsmith.schemas import RunBase
 
 # The SDK's run URL (/r/{run}) can 500 for some orgs; the project "peek" route renders reliably.
 _RUN_URL_RE = re.compile(
@@ -81,8 +83,10 @@ def trace_url(run_id) -> str | None:
     from langsmith import Client
 
     try:
+        # get_run_url only reads run.id (and optional session fields). The runtime
+        # object is a lightweight stand-in, not a persisted LangSmith RunBase.
         raw = Client().get_run_url(
-            run=SimpleNamespace(id=run_id, trace_id=run_id),
+            run=cast(RunBase, SimpleNamespace(id=run_id, trace_id=run_id)),
             project_name=os.getenv("LANGSMITH_PROJECT"),
         )
     except Exception:  # noqa: BLE001: a missing link must never break the lab

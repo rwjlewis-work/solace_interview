@@ -14,7 +14,12 @@ from utils.corpus import load_fhir
 
 def _write_record(path: Path, medication: str) -> None:
     path.write_text(
-        json.dumps({"MedicationStatement": [{"id": "ms-1", "medication": medication}]}),
+        json.dumps(
+            {
+                "patient": {"id": path.stem},
+                "MedicationStatement": [{"id": "ms-1", "medication": medication}],
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -62,6 +67,34 @@ class FhirCacheInvalidationTests(unittest.TestCase):
                 path.unlink()
                 with self.assertRaises(KeyError):
                     load_fhir("NH-1042")
+
+    def test_read_retries_when_file_changes_during_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fhir_dir = Path(tmp)
+            path = fhir_dir / "NH-1042.json"
+            _write_record(path, "Coagulor")
+            real_read = Path.read_text
+            reads = {"count": 0}
+
+            def racing_read(target: Path, *args, **kwargs):
+                text = real_read(target, *args, **kwargs)
+                if target.name == "NH-1042.json":
+                    reads["count"] += 1
+                    if reads["count"] == 1:
+                        _write_record(path, "Thrombelix")
+                        stat = path.stat()
+                        os.utime(
+                            path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000)
+                        )
+                return text
+
+            with patch("utils.corpus.FHIR_DIR", fhir_dir):
+                with patch.object(Path, "read_text", racing_read):
+                    record = load_fhir("NH-1042")
+                    cached = load_fhir("NH-1042")
+        self.assertEqual("Thrombelix", record["MedicationStatement"][0]["medication"])
+        self.assertIs(record, cached)
+        self.assertGreaterEqual(reads["count"], 2)
 
     def test_unchanged_file_reuses_cached_record(self):
         with tempfile.TemporaryDirectory() as tmp:

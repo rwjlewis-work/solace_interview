@@ -24,6 +24,7 @@ automatically, so the lab still runs.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
@@ -32,6 +33,7 @@ import time
 import warnings
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -273,12 +275,56 @@ def invalidate_corpus_cache() -> None:
     load_documents.cache_clear()
 
 
+_WINDOWS_LOCK_CONTENTION_ERRNOS = frozenset({errno.EACCES, errno.EAGAIN, errno.EDEADLK})
+_WINDOWS_LOCK_CONTENTION_WINERRORS = frozenset({32, 33})  # sharing / lock violation
+_CHROMA_LOCK_RETRY_S = 0.05
+
+
+def _chroma_lock_timeout_s() -> float:
+    raw = os.getenv("LABS_CHROMA_LOCK_TIMEOUT", "30")
+    try:
+        timeout = float(raw)
+    except ValueError as exc:
+        raise ValueError(
+            "LABS_CHROMA_LOCK_TIMEOUT must be a number of seconds"
+        ) from exc
+    if timeout < 0:
+        raise ValueError("LABS_CHROMA_LOCK_TIMEOUT must be >= 0")
+    return timeout
+
+
+def _is_windows_lock_contention(exc: OSError) -> bool:
+    if exc.errno in _WINDOWS_LOCK_CONTENTION_ERRNOS:
+        return True
+    return getattr(exc, "winerror", None) in _WINDOWS_LOCK_CONTENTION_WINERRORS
+
+
+def _acquire_windows_chroma_lock(handle, lock_path: Path) -> None:
+    import msvcrt
+
+    timeout = _chroma_lock_timeout_s()
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError as exc:
+            if not _is_windows_lock_contention(exc):
+                raise
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Could not acquire Chroma build lock {lock_path} within {timeout:g}s"
+                ) from exc
+            time.sleep(_CHROMA_LOCK_RETRY_S)
+
+
 @contextmanager
 def _chroma_build_lock():
     """Serialize collection init/rebuild across processes that share `.chroma/`."""
     CHROMA_DIR.mkdir(parents=True, exist_ok=True)
     lock_path = CHROMA_DIR / ".build.lock"
     handle = open(lock_path, "a+b")
+    acquired = False
     try:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
@@ -286,30 +332,25 @@ def _chroma_build_lock():
             handle.flush()
         handle.seek(0)
         if os.name == "nt":
-            import msvcrt
-
-            while True:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(0.05)
+            _acquire_windows_chroma_lock(handle, lock_path)
         else:
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        acquired = True
         yield
     finally:
         try:
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
+            if acquired:
+                handle.seek(0)
+                if os.name == "nt":
+                    import msvcrt
 
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
 
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         finally:
             handle.close()
 

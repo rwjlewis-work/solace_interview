@@ -23,12 +23,13 @@ import operator
 import os
 from dataclasses import dataclass
 from collections.abc import Mapping
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from langchain.agents import create_agent
 from langchain.tools import ToolRuntime, tool
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
@@ -37,6 +38,9 @@ from pydantic import BaseModel, Field, model_validator
 from typing_extensions import TypedDict
 
 from utils.corpus import DATA_DIR, load_fhir, normalize_patient_id
+
+if TYPE_CHECKING:
+    from deepagents import SubAgent
 from utils.models import get_model
 from utils.prompts import get_prompt
 from utils.retrieval import (
@@ -128,7 +132,7 @@ def _clean_patient_id(value: object) -> str | None:
     return normalize_patient_id(value)
 
 
-def _context_patient(runtime: ToolRuntime | Runtime | None) -> str | None:
+def _context_patient(runtime: ToolRuntime | Runtime[Any] | None) -> str | None:
     ctx = getattr(runtime, "context", None) if runtime is not None else None
     if ctx is None:
         return None
@@ -151,7 +155,7 @@ def allow_graph_patient_input() -> bool:
 
 def host_patient_id(
     *,
-    runtime: ToolRuntime | Runtime | None = None,
+    runtime: ToolRuntime | Runtime[Any] | None = None,
     config: RunnableConfig | dict | None = None,
 ) -> str | None:
     """Patient ID from host-injected runtime context only.
@@ -166,7 +170,7 @@ def host_patient_id(
 
 def resolve_session_patient(
     *,
-    runtime: ToolRuntime | Runtime | None = None,
+    runtime: ToolRuntime | Runtime[Any] | None = None,
     config: RunnableConfig | dict | None = None,
     graph_patient_id: str | None = None,
 ) -> str | None:
@@ -187,6 +191,7 @@ MISSING_SESSION_PATIENT = (
     "A session patient ID is required before chart retrieval. "
     "Refusing to search across charts."
 )
+MISSING_PATIENT_ID = "A patient_id is required."
 
 
 def _scoped_patient_id(
@@ -212,11 +217,11 @@ def _scoped_patient_id(
                 "Refusing to query another chart."
             )
         if not patient_id:
-            return None, "A patient_id is required."
+            return None, MISSING_PATIENT_ID
         return patient_id, None
     pid = bound or patient_id
     if not pid:
-        return None, "A patient_id is required."
+        return None, MISSING_PATIENT_ID
     return pid, None
 
 
@@ -243,7 +248,7 @@ def _session_safety_patient(
             return bound, None
         return None, MISSING_SAFETY_SESSION_PATIENT
     if not patient_id:
-        return None, "A patient_id is required."
+        return None, MISSING_PATIENT_ID
     return patient_id, None
 
 
@@ -282,7 +287,9 @@ def make_search_tool(config: RetrievalConfig = BASELINE):
 
     @tool("search_chart_notes")
     def search_chart_notes(
-        query: str, patient_id: str | None = None, runtime: ToolRuntime = None
+        query: str,
+        patient_id: str | None = None,
+        runtime: ToolRuntime | None = None,
     ) -> str:
         """Search the patient's chart notes (progress notes, discharge summaries, consults, nursing notes,
         medication and problem lists). Pass the NH-#### patient ID to restrict results to that patient.
@@ -305,7 +312,7 @@ def lookup_structured_record(
     patient_id: str,
     resource_type: _RESOURCE,
     contains: str | None = None,
-    runtime: ToolRuntime = None,
+    runtime: ToolRuntime | None = None,
 ) -> str:
     """Look up the patient's STRUCTURED record (simplified FHIR-style JSON): MedicationStatement
     (meds with status, dose, start/end dates), Observation (labs and vitals with dates), or Condition.
@@ -317,7 +324,7 @@ def lookup_structured_record(
     if err:
         return err
     if pid is None:
-        return "A patient_id is required."
+        return MISSING_PATIENT_ID
     try:
         record = load_fhir(pid)
     except (KeyError, ValueError) as exc:
@@ -349,7 +356,7 @@ def file_safety_event(
     summary: str,
     source_doc_id: str,
     patient_id: str | None = None,
-    runtime: ToolRuntime = None,
+    runtime: ToolRuntime | None = None,
 ) -> str:
     """Append a synthetic patient-safety event to the in-memory demo log.
 
@@ -471,6 +478,13 @@ def rag_answer(
     )
 
 
+class RagInput(TypedDict):
+    question: str
+    patient_id: (
+        str | None
+    )  # local-demo chart selector; not authentication or authorization
+
+
 class RagState(TypedDict, total=False):
     question: str
     patient_id: str | None
@@ -520,7 +534,7 @@ def mask_phi(state: Mapping[str, Any]) -> dict:
     return updates
 
 
-def _session_invoke_context(runtime: Runtime | None, patient_id: str):
+def _session_invoke_context(runtime: Runtime[ChartContext] | None, patient_id: str):
     """Carry the resolved session patient into the inner graph's tool runtime."""
     ctx = getattr(runtime, "context", None) if runtime is not None else None
     if isinstance(ctx, dict):
@@ -534,10 +548,11 @@ def with_entry_masking(graph, *, name: str | None = None):
     """Put `mask_phi` in front of a compiled graph so Studio/langgraph.json entry cannot skip masking."""
     schema = graph.builder.state_schema
 
-    def _mask(state) -> dict:
+    def _mask(state: Any) -> dict:
         return mask_phi(state)
 
-    def _run(state, config: RunnableConfig, runtime: Runtime) -> dict:
+    def _run(state: Any, *, runtime: Runtime[ChartContext]) -> dict:
+        config = get_config()
         pid = resolve_session_patient(
             runtime=runtime,
             config=config,
@@ -565,11 +580,12 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
     model = model or get_model()
     rag_config = config
 
-    def retrieve_node(
-        state: RagState, config: RunnableConfig, runtime: Runtime
-    ) -> dict:
+    def mask_phi_node(state: RagState) -> dict:
+        return mask_phi(state)
+
+    def retrieve_node(state: RagState, *, runtime: Runtime[ChartContext]) -> dict:
         pid = resolve_session_patient(
-            runtime=runtime, config=config, graph_patient_id=state.get("patient_id")
+            runtime=runtime, graph_patient_id=state.get("patient_id")
         )
         if not pid:
             return {
@@ -585,13 +601,11 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
             "contexts": [format_docs([d], rag_config) for d in docs],
         }
 
-    def generate_node(
-        state: RagState, config: RunnableConfig, runtime: Runtime
-    ) -> dict:
+    def generate_node(state: RagState, *, runtime: Runtime[ChartContext]) -> dict:
         if state.get("answer"):
             return {}
         pid = state.get("session_patient_id") or resolve_session_patient(
-            runtime=runtime, config=config, graph_patient_id=state.get("patient_id")
+            runtime=runtime, graph_patient_id=state.get("patient_id")
         )
         if not pid:
             return {"answer": _declined(MISSING_SESSION_PATIENT)}
@@ -605,8 +619,8 @@ def build_rag_graph(config: RetrievalConfig = RAG_CONFIG, *, model=None):
             .model_dump()
         }
 
-    g = StateGraph(RagState, context_schema=ChartContext)
-    g.add_node("mask_phi", mask_phi)
+    g = StateGraph(RagState, input_schema=RagInput, context_schema=ChartContext)
+    g.add_node("mask_phi", mask_phi_node)
     g.add_node("retrieve", retrieve_node)
     g.add_node("generate", generate_node)
     g.add_edge(START, "mask_phi")
@@ -812,9 +826,10 @@ def build_workflow(
     def emergency(state: ChartState) -> dict:
         return {"answer": _declined(EMERGENCY_TEXT), "path": ["emergency"]}
 
-    def answer(state: ChartState, config: RunnableConfig, runtime: Runtime) -> dict:
+    def answer(state: ChartState, *, runtime: Runtime[ChartContext]) -> dict:
         from langchain_core.messages import convert_to_openai_messages
 
+        config = get_config()
         pid = resolve_session_patient(
             runtime=runtime, config=config, graph_patient_id=state.get("patient_id")
         )
@@ -846,7 +861,7 @@ def build_workflow(
         }
 
     def route_safety(state: ChartState) -> Literal["human_review", "__end__"]:
-        return "human_review" if state["answer"].get("safety_event") else END
+        return "human_review" if state["answer"].get("safety_event") else "__end__"
 
     def human_review(state: ChartState) -> dict:
         cites = state["answer"].get("citations") or []
@@ -866,7 +881,7 @@ def build_workflow(
         return (
             "file_event"
             if (state.get("review") or {}).get("type") == "approve"
-            else END
+            else "__end__"
         )
 
     def file_event(state: ChartState) -> dict:
@@ -888,8 +903,12 @@ def build_workflow(
 
     g = StateGraph(ChartState, input_schema=WorkflowInput, context_schema=ChartContext)
     g.add_node("mask_phi", mask_phi_node)
-    for fn in (classify, refuse, emergency, answer, human_review, file_event):
-        g.add_node(fn.__name__, fn)
+    g.add_node("classify", classify)
+    g.add_node("refuse", refuse)
+    g.add_node("emergency", emergency)
+    g.add_node("answer", answer)
+    g.add_node("human_review", human_review)
+    g.add_node("file_event", file_event)
     g.add_edge(START, "mask_phi")
     g.add_edge("mask_phi", "classify")
     g.add_conditional_edges("classify", route_intent, ["refuse", "emergency", "answer"])
@@ -977,7 +996,7 @@ If any subagent reports 'SAFETY EVENT: yes', set safety_event=true with a factua
 question did not ask about safety. Do not use the filesystem tools. Never make clinical decisions."""
 
 
-def deep_subagents(config: RetrievalConfig = IMPROVED_V2) -> list[dict]:
+def deep_subagents(config: RetrievalConfig = IMPROVED_V2) -> list[SubAgent]:
     return [
         {
             "name": "notes-researcher",

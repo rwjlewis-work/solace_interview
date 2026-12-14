@@ -9,7 +9,7 @@
 | citation_quote_overlap | code      | approximate quote-token overlap; not a substitute for exact citation validity |
 | refusal_correctness   | code       | declines / "not in record" / safety flag exactly when expected           |
 
-Judges use `utils.models.get_judge_model()` (`LABS_JUDGE_MODEL`, hosted by default).
+Judges use `utils.models.get_judge_model()` (`LABS_JUDGE_MODEL`, the locally configured Ollama model by default).
 The target must return `{"answer": <ChartAnswer dict>, "contexts": [<tool output>, ...]}`.
 """
 

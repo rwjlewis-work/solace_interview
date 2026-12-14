@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import sys
+import types
 import unittest
 from unittest.mock import patch
 
@@ -219,6 +222,65 @@ class RetrievalHardeningTests(unittest.TestCase):
             held = True
         with _chroma_build_lock():
             self.assertTrue(held)
+
+
+class WindowsChromaLockTests(unittest.TestCase):
+    def _fake_msvcrt(self, errors: list[BaseException]):
+        fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, calls=0)
+
+        def locking(fd, mode, nbytes):
+            fake.calls += 1
+            if mode == fake.LK_UNLCK:
+                return None
+            if errors:
+                raise errors.pop(0)
+            return None
+
+        fake.locking = locking
+        return fake
+
+    def test_windows_lock_retries_contention_then_succeeds(self):
+        contention = PermissionError(errno.EACCES, "Permission denied")
+        fake = self._fake_msvcrt([contention])
+        with (
+            patch("utils.retrieval.os.name", "nt"),
+            patch.dict(sys.modules, {"msvcrt": fake}),
+            patch("utils.retrieval.time.sleep"),
+            patch.dict(os.environ, {"LABS_CHROMA_LOCK_TIMEOUT": "1"}),
+        ):
+            with _chroma_build_lock():
+                held = True
+        self.assertTrue(held)
+        self.assertGreaterEqual(fake.calls, 2)
+
+    def test_windows_lock_raises_non_contention_errors_immediately(self):
+        fake = self._fake_msvcrt([OSError(errno.EBADF, "Bad file descriptor")])
+        with (
+            patch("utils.retrieval.os.name", "nt"),
+            patch.dict(sys.modules, {"msvcrt": fake}),
+            patch("utils.retrieval.time.sleep") as slept,
+        ):
+            with self.assertRaises(OSError) as raised:
+                with _chroma_build_lock():
+                    pass
+        self.assertEqual(errno.EBADF, raised.exception.errno)
+        slept.assert_not_called()
+        self.assertEqual(1, fake.calls)
+
+    def test_windows_lock_times_out_while_contended(self):
+        fake = self._fake_msvcrt(
+            [PermissionError(errno.EACCES, "Permission denied")] * 20
+        )
+        with (
+            patch("utils.retrieval.os.name", "nt"),
+            patch.dict(sys.modules, {"msvcrt": fake}),
+            patch("utils.retrieval.time.sleep"),
+            patch.dict(os.environ, {"LABS_CHROMA_LOCK_TIMEOUT": "0"}),
+        ):
+            with self.assertRaises(TimeoutError) as raised:
+                with _chroma_build_lock():
+                    pass
+        self.assertIn("Could not acquire Chroma build lock", str(raised.exception))
 
 
 if __name__ == "__main__":

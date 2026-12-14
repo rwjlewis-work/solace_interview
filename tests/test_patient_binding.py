@@ -3,6 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from langchain_core.tools.structured import StructuredTool
+
 from chart_qa_graph import (
     MISSING_SESSION_PATIENT,
     _scoped_patient_id,
@@ -438,7 +440,10 @@ class MissingSessionPatientTests(unittest.TestCase):
         def inner(state: AgentState, runtime=None) -> dict:
             seen["ran"] = True
             seen["context"] = getattr(runtime, "context", None)
-            seen["tool"] = lookup_structured_record.func(
+            tool = lookup_structured_record
+            assert isinstance(tool, StructuredTool)
+            assert tool.func is not None
+            seen["tool"] = tool.func(
                 "NH-1028",
                 "MedicationStatement",
                 contains="Thrombelix",

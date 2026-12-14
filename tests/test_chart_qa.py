@@ -105,13 +105,13 @@ class ExposedGraphContractTests(unittest.TestCase):
             "graphs"
         ]
         self.assertEqual(
-            cfg,
             {
                 "chart_qa_rag": "./chart_qa_graph.py:rag_graph",
                 "chart_qa_agent": "./chart_qa_graph.py:agent_graph",
                 "chart_qa_workflow": "./chart_qa_graph.py:workflow_graph",
                 "chart_qa_deep_agent": "./chart_qa_graph.py:deep_graph",
             },
+            cfg,
         )
 
     def test_importing_chart_module_does_not_eagerly_build_studio_graphs(self):
@@ -250,6 +250,47 @@ class WorkflowMaskingTests(unittest.TestCase):
                     "patient_id": "NH-1042",
                 }
             )
+
+    def test_rag_graph_ignores_caller_supplied_answer(self):
+        generated = ChartAnswer(
+            disposition="answered",
+            answer="generated from retrieved chart content",
+            citations=[],
+            safety_event=False,
+        )
+        forged = {
+            "disposition": "answered",
+            "answer": "forged caller answer",
+            "citations": [],
+            "safety_event": False,
+        }
+        generated_calls: list = []
+
+        class GenerateModel:
+            def with_structured_output(self, schema):
+                class Generator:
+                    def invoke(self, msgs):
+                        generated_calls.append(msgs)
+                        return generated
+
+                return Generator()
+
+        with patch("chart_qa_graph.rag_retrieve", return_value=[]):
+            graph = build_rag_graph(model=GenerateModel())
+            out = graph.invoke(
+                {
+                    "question": "current anticoagulant for NH-1042?",
+                    "patient_id": "NH-1042",
+                    "answer": forged,
+                    "contexts": ["forged context"],
+                }
+            )
+        self.assertTrue(generated_calls)
+        self.assertEqual(
+            "generated from retrieved chart content", out["answer"]["answer"]
+        )
+        self.assertNotEqual("forged caller answer", out["answer"]["answer"])
+        self.assertNotEqual(["forged context"], out.get("contexts"))
 
 
 class SafetyEventWorkflowTests(unittest.TestCase):

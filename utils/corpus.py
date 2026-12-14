@@ -89,6 +89,22 @@ def split_sections(body: str) -> list[Section]:
     return out
 
 
+def _require_chart_identity(path: Path, doc_id: str, patient_id: str) -> None:
+    """Reject a chart file whose identity does not match its path or the roster."""
+    if normalize_patient_id(patient_id) is None:
+        raise ValueError(
+            f"{path}: patient_id {patient_id!r} is not an approved roster ID"
+        )
+    if path.parent.name != patient_id:
+        raise ValueError(
+            f"{path}: patient_id {patient_id!r} does not match folder {path.parent.name!r}"
+        )
+    if path.stem != doc_id:
+        raise ValueError(
+            f"{path}: doc_id {doc_id!r} does not match filename {path.stem!r}"
+        )
+
+
 def parse_doc(path: Path) -> ChartDoc:
     raw = path.read_text()
     m = _FRONT_MATTER.match(raw)
@@ -97,14 +113,17 @@ def parse_doc(path: Path) -> ChartDoc:
     meta = yaml.safe_load(m.group(1))
     body = raw[m.end() :].strip()
     title_match = re.search(r"(?m)^# (.+)$", body)
+    doc_id = str(meta["doc_id"])
+    patient_id = str(meta["patient_id"])
+    _require_chart_identity(path, doc_id, patient_id)
     return ChartDoc(
-        doc_id=str(meta["doc_id"]),
-        patient_id=str(meta["patient_id"]),
+        doc_id=doc_id,
+        patient_id=patient_id,
         doc_type=str(meta["doc_type"]),
         author_role=str(meta.get("author_role", "")),
         date=str(meta["date"]),
         department=str(meta.get("department", "")),
-        title=title_match.group(1).strip() if title_match else str(meta["doc_id"]),
+        title=title_match.group(1).strip() if title_match else doc_id,
         body=body,
         path=path,
         meta=meta,
@@ -175,6 +194,11 @@ def fhir_record_path(patient_id: object) -> Path:
 
 _FHIR_CACHE: dict[str, tuple[int, int, dict]] = {}
 _FHIR_CACHE_LOCK = threading.Lock()
+_FHIR_READ_ATTEMPTS = 8
+
+
+def _fhir_signature(stat) -> tuple[int, int]:
+    return (stat.st_mtime_ns, stat.st_size)
 
 
 def _clear_fhir_cache() -> None:
@@ -190,26 +214,46 @@ def load_fhir(patient_id: str) -> dict:
     """
     path = fhir_record_path(patient_id)
     pid = path.stem
-    try:
-        stat = path.stat()
-    except FileNotFoundError as exc:
+    last_error: Exception | None = None
+    for _attempt in range(_FHIR_READ_ATTEMPTS):
+        try:
+            before = path.stat()
+        except FileNotFoundError as exc:
+            with _FHIR_CACHE_LOCK:
+                _FHIR_CACHE.pop(pid, None)
+            raise KeyError(f"No structured record for {pid!r}") from exc
+        signature = _fhir_signature(before)
         with _FHIR_CACHE_LOCK:
-            _FHIR_CACHE.pop(pid, None)
-        raise KeyError(f"No structured record for {pid!r}") from exc
-    with _FHIR_CACHE_LOCK:
-        cached = _FHIR_CACHE.get(pid)
-        if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
-            return cached[2]
-    record = json.loads(path.read_text())
-    try:
-        after = path.stat()
-    except FileNotFoundError as exc:
+            cached = _FHIR_CACHE.get(pid)
+            if cached and (cached[0], cached[1]) == signature:
+                return cached[2]
+        try:
+            record = json.loads(path.read_text())
+        except FileNotFoundError as exc:
+            with _FHIR_CACHE_LOCK:
+                _FHIR_CACHE.pop(pid, None)
+            raise KeyError(f"No structured record for {pid!r}") from exc
+        patient = record.get("patient") if isinstance(record, dict) else None
+        embedded_id = patient.get("id") if isinstance(patient, dict) else None
+        if embedded_id != pid:
+            raise ValueError(
+                f"{path.name}: patient.id {embedded_id!r} does not match filename {pid!r}"
+            )
+        try:
+            after = path.stat()
+        except FileNotFoundError as exc:
+            with _FHIR_CACHE_LOCK:
+                _FHIR_CACHE.pop(pid, None)
+            raise KeyError(f"No structured record for {pid!r}") from exc
+        if _fhir_signature(after) != signature:
+            last_error = RuntimeError(f"{path.name} changed while it was being read")
+            continue
         with _FHIR_CACHE_LOCK:
-            _FHIR_CACHE.pop(pid, None)
-        raise KeyError(f"No structured record for {pid!r}") from exc
-    with _FHIR_CACHE_LOCK:
-        _FHIR_CACHE[pid] = (after.st_mtime_ns, after.st_size, record)
-    return record
+            _FHIR_CACHE[pid] = (signature[0], signature[1], record)
+        return record
+    raise RuntimeError(
+        f"Could not read a stable version of {path.name} after {_FHIR_READ_ATTEMPTS} attempts"
+    ) from last_error
 
 
 load_fhir.cache_clear = _clear_fhir_cache  # type: ignore[attr-defined]

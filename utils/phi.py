@@ -21,7 +21,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from langchain.agents.middleware.pii import PIIMatch
 
 from utils.corpus import roster
 
@@ -45,7 +48,9 @@ _PHONE = re.compile(r"(?<!\d)(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?
 _EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 
-def _matches(pattern: re.Pattern, text: str, kind: str, group: int = 0) -> list[dict]:
+def _matches(
+    pattern: re.Pattern, text: str, kind: str, group: int = 0
+) -> list[PIIMatch]:
     return [
         {
             "type": kind,
@@ -71,28 +76,28 @@ def _roster_name_pattern() -> re.Pattern:
     )
 
 
-def detect_name(text: str) -> list[dict]:
+def detect_name(text: str) -> list[PIIMatch]:
     found = _matches(_roster_name_pattern(), text, "name")
     found += _matches(_HONORIFIC_NAME, text, "name")
     found += _matches(_NAMED_PATIENT, text, "name", group=1)
     return _dedupe(found)
 
 
-def detect_mrn(text: str) -> list[dict]:
+def detect_mrn(text: str) -> list[PIIMatch]:
     return _dedupe(
         _matches(_MRN, text, "mrn") + _matches(_BARE_LONG_NUMBER, text, "mrn")
     )
 
 
-def detect_dob(text: str) -> list[dict]:
+def detect_dob(text: str) -> list[PIIMatch]:
     return _matches(_DOB, text, "dob")
 
 
-def detect_phone(text: str) -> list[dict]:
+def detect_phone(text: str) -> list[PIIMatch]:
     return _matches(_PHONE, text, "phone")
 
 
-def detect_email(text: str) -> list[dict]:
+def detect_email(text: str) -> list[PIIMatch]:
     return _matches(_EMAIL, text, "email")
 
 
@@ -105,9 +110,9 @@ DETECTORS = {
 }
 
 
-def _dedupe(matches: list[dict]) -> list[dict]:
+def _dedupe(matches: list[PIIMatch]) -> list[PIIMatch]:
     """Drop matches contained in an earlier, longer match."""
-    out: list[dict] = []
+    out: list[PIIMatch] = []
     for m in sorted(matches, key=lambda m: (m["start"], -(m["end"] - m["start"]))):
         if out and m["start"] < out[-1]["end"]:
             continue
@@ -115,8 +120,8 @@ def _dedupe(matches: list[dict]) -> list[dict]:
     return out
 
 
-def find_identifiers(text: str) -> list[dict]:
-    allm: list[dict] = []
+def find_identifiers(text: str) -> list[PIIMatch]:
+    allm: list[PIIMatch] = []
     for fn in DETECTORS.values():
         allm += fn(text)
     return _dedupe(allm)
